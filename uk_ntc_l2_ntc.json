@@ -1,0 +1,68 @@
+{
+  "scenario": {
+    "name": "UK NTC - ETCS Level 2 - UK NTC demonstration",
+    "description": "Illustrative DMI rendering scenario; not an operational ETCS specification.",
+    "initial_position": 0,
+    "initial_speed": 0,
+    "initial_level": "NTC",
+    "initial_mode": "NL",
+    "initial_movement_authority_end": 7000,
+    "fps": 25
+  },
+  "dmi": {
+    "max_dial_speed": 180
+  },
+  "route": {
+    "sections": [
+      {"length": 1000, "speed": 100, "gradient": 0},
+      {"length": 1500, "speed": 160, "gradient": 1},
+      {"length": 2500, "speed": 160, "gradient": -2},
+      {"length": 2000, "speed": 120, "gradient": 0},
+      {"length": 3000, "speed": 100, "gradient": 1},
+      {"length": 2000, "speed": 0, "gradient": 0}
+    ]
+  },
+  "events": [
+    {
+      "position": 1800,
+      "type": "level_transition_announcement",
+      "level": "L2",
+      "ack_required": true
+    },
+    {
+      "position": 2200,
+      "type": "set_level",
+      "level": "L2"
+    },
+    {
+      "position": 2200,
+      "type": "set_mode",
+      "mode": "FS"
+    },
+    {
+      "position": 6500,
+      "type": "set_movement_authority",
+      "end": 12000
+    },
+    {
+      "position": 8500,
+      "type": "level_transition_announcement",
+      "level": "NTC",
+      "ack_required": true
+    },
+    {
+      "position": 9000,
+      "type": "set_level",
+      "level": "NTC"
+    },
+    {
+      "position": 9000,
+      "type": "set_mode",
+      "mode": "NONE"
+    },
+    {
+      "position": 9000,
+      "type": "clear_level_transition"
+    }
+  ]
+}
