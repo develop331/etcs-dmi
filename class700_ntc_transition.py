@@ -1,24 +1,13 @@
 """Render a profile-driven NTC -> ETCS Level 2 DMI simulation as an MP4.
 
-The profile JSON has the sections ``train``, ``aws``, ``transition`` and
-``level2``.  ``level2`` may also contain:
+The profile JSON contains global ``train`` and ``level2`` settings plus one
+chronological ``events`` list. Every event time is measured from the start of
+the complete simulation, not from Level 2 entry.
 
-    "acceleration_mps2": 0.7,                  # optional, default = train.ntc_acceleration_mps2
-    "anticipate_speed_restrictions": true,     # optional, brake early for lower limits ahead
-    "movement_authorities": [                  # optional; omitted = brake straight to 0
-        {
-            "id": "MA1",                       # optional label
-            "issue_after_level2_entry_seconds": 0.0,
-            "starts_at": "train",              # "train" (default) or "previous_ma_end"
-            "length_m": 500,
-            "speed_profile":    [{"length_m": 500, "speed_mph": 30}],
-            "gradient_profile": [{"length_m": 500, "gradient": 2}]   # optional, + = uphill
-        }
-    ]
-
-Each movement authority (MA) replaces the previous one ("train") or extends it
-("previous_ma_end").  Distances in an MA are measured from the train's front at
-the moment of issue ("train") or from the end of the previous MA.
+Supported event types: ``aws`` (activate/deactivate),
+``transition_announcement``, ``transition_acknowledgement``, ``level2_entry``,
+``engage_ato`` and ``movement_authority``. Movement-authority event data is
+held in its ``authority`` object.
 """
 from __future__ import annotations
 
@@ -125,6 +114,14 @@ def set_aws_state(root: ET.Element, active: bool) -> None:
     set_visible(root, "aws-lit", active)
 
 
+def set_ato_state(root: ET.Element, active: bool, motion: str | None = None) -> None:
+    """Display the ATO panel and its motoring/braking state."""
+    set_visible(root, "das-forbidden", not active)
+    set_visible(root, "ato", active)
+    set_visible(root, "motoring", active and motion == "motoring")
+    set_visible(root, "braking", active and motion == "braking")
+
+
 def set_speed_text(root: ET.Element, speed_mph: float) -> None:
     """Update the numeric speed readout inside the SVG's 'speed' group."""
     speed_group = find_by_id(root, "speed")
@@ -205,7 +202,8 @@ def apply_transition_state(
         set_visible(root, "ntc-and-l2", True)
         set_visible(root, "exclusively-ntc", False)
         set_visible(root, "exclusively-l2", True)
-        set_visible(root, "rbc-connection", False)
+        # The radio block centre connection remains present throughout L2.
+        set_visible(root, "rbc-connection", True)
         set_visible(root, "transition-ntc-to-l2", False)
         return "L2"
 
@@ -248,6 +246,9 @@ class MovementAuthority:
     length_m: float
     speed_profile: tuple              # ((length_m, speed_mph), ...)
     gradient_profile: tuple           # ((length_m, gradient), ...)
+    station_name: str | None
+    station_offset_from_end_m: float | None
+    station_dwell_time_seconds: float | None
 
 
 @dataclass(frozen=True)
@@ -265,6 +266,7 @@ class ActiveAuthority:
     speed: tuple                      # tuple[Segment, ...], value = mph
     gradient: tuple                   # tuple[Segment, ...], value = gradient
     end_of_authority: float
+    stations: tuple                   # ((absolute_position_m, name, dwell_seconds), ...)
 
 
 def _number(value, what: str) -> float:
@@ -307,11 +309,91 @@ def _parse_profile(items, label: str, field_name: str, value_key: str, value_che
     return tuple(parsed)
 
 
-def parse_movement_authorities(level2: dict) -> list[MovementAuthority]:
-    """Read and validate level2.movement_authorities."""
+def parse_timeline(config: dict, level2_start_time: float) -> tuple[list[dict], list[MovementAuthority], dict]:
+    """Validate the chronological event list and extract simulation events.
+
+    Every event timestamp is measured from the start of the complete simulation.
+    Movement-authority issue times are converted internally to Level 2-relative
+    times because the train physics simulation begins at Level 2 entry.
+    """
+    raw = config.get("events")
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("The profile must contain a non-empty 'events' list.")
+
+    events = []
+    previous_time = -1.0
+    for index, item in enumerate(raw, start=1):
+        if not isinstance(item, dict):
+            raise ValueError(f"events[{index}] must be an object.")
+        if "time_seconds" not in item or "type" not in item:
+            raise ValueError(f"events[{index}] needs 'time_seconds' and 'type'.")
+        event_time = _number(item["time_seconds"], f"events[{index}].time_seconds")
+        if event_time < 0:
+            raise ValueError(f"events[{index}].time_seconds cannot be negative.")
+        if event_time < previous_time:
+            raise ValueError("Events must be listed in chronological order.")
+        previous_time = event_time
+        events.append(dict(item, time_seconds=event_time))
+
+    allowed = {"aws", "transition_announcement", "transition_acknowledgement", "level2_entry", "engage_ato", "movement_authority"}
+    for index, event in enumerate(events, start=1):
+        if event["type"] not in allowed:
+            raise ValueError(f"events[{index}]: unsupported event type {event['type']!r}.")
+
+    l2_entries = [e for e in events if e["type"] == "level2_entry"]
+    announcements = [e for e in events if e["type"] == "transition_announcement"]
+    acknowledgements = [e for e in events if e["type"] == "transition_acknowledgement"]
+    if len(l2_entries) != 1 or len(announcements) != 1 or len(acknowledgements) != 1:
+        raise ValueError("Events must contain exactly one transition_announcement, transition_acknowledgement and level2_entry.")
+    announcement = announcements[0]
+    acknowledgement = acknowledgements[0]
+    entry = l2_entries[0]
+    ato_events = [e for e in events if e["type"] == "engage_ato"]
+    if len(ato_events) > 1:
+        raise ValueError("The profile can contain only one engage_ato event.")
+    if ato_events and ato_events[0]["time_seconds"] < entry["time_seconds"]:
+        raise ValueError("ATO can only be engaged at or after Level 2 entry.")
+    if not announcement["time_seconds"] < acknowledgement["time_seconds"] < entry["time_seconds"]:
+        raise ValueError("Transition events must be ordered: announcement, acknowledgement, then level2_entry.")
+    ack_duration = _number(acknowledgement.get("duration_seconds", 2.0), "transition acknowledgement duration_seconds")
+    flash_interval = _number(acknowledgement.get("flash_interval_seconds", 0.3), "transition acknowledgement flash_interval_seconds")
+    if ack_duration <= 0 or flash_interval <= 0:
+        raise ValueError("Acknowledgement duration and flash interval must be greater than zero.")
+    if acknowledgement["time_seconds"] + ack_duration > entry["time_seconds"]:
+        raise ValueError("The acknowledgement event must finish before Level 2 entry.")
+
+    authorities = []
+    for index, event in enumerate(events, start=1):
+        if event["type"] != "movement_authority":
+            continue
+        payload = event.get("authority")
+        if not isinstance(payload, dict):
+            raise ValueError(f"events[{index}].authority must be an object.")
+        authority_data = dict(payload)
+        authority_data["issue_after_level2_entry_seconds"] = event["time_seconds"] - level2_start_time
+        if authority_data["issue_after_level2_entry_seconds"] < -1e-9:
+            raise ValueError(f"Movement authority {authority_data.get('id', index)!r} is issued before Level 2 entry.")
+        authority_data["issue_after_level2_entry_seconds"] = max(0.0, authority_data["issue_after_level2_entry_seconds"])
+        authorities.append(authority_data)
+
+    # Reuse the established MA/profile validation after translating absolute times.
+    authorities.sort(key=lambda item: item["issue_after_level2_entry_seconds"])
+    level2 = {"movement_authorities": authorities}
+    parsed_authorities = parse_movement_authorities_legacy(level2)
+    return events, parsed_authorities, {
+        "announcement_time": announcement["time_seconds"],
+        "acknowledgement_time": acknowledgement["time_seconds"],
+        "acknowledgement_duration": ack_duration,
+        "flash_interval": flash_interval,
+        "level2_entry_time": entry["time_seconds"],
+    }
+
+
+def parse_movement_authorities_legacy(level2: dict) -> list[MovementAuthority]:
+    """Parse the internal MA representation used by the physics engine."""
     raw = level2.get("movement_authorities", [])
     if not isinstance(raw, list):
-        raise ValueError("level2.movement_authorities must be a list.")
+        raise ValueError("movement_authorities must be a list.")
 
     authorities: list[MovementAuthority] = []
     previous_issue_time = None
@@ -320,74 +402,48 @@ def parse_movement_authorities(level2: dict) -> list[MovementAuthority]:
             raise ValueError(f"movement_authorities[{index}] must be an object.")
         ma_id = str(item.get("id", f"MA{index}"))
         label = f"Movement authority {ma_id!r}"
-
         for key in ("issue_after_level2_entry_seconds", "length_m", "speed_profile"):
             if key not in item:
                 raise ValueError(f"{label} is missing required field '{key}'.")
-
-        issue_time = _number(
-            item["issue_after_level2_entry_seconds"],
-            f"{label}: issue_after_level2_entry_seconds",
-        )
+        issue_time = _number(item["issue_after_level2_entry_seconds"], f"{label}: issue time")
         if issue_time < 0:
             raise ValueError(f"{label}: issue time cannot be negative.")
         if previous_issue_time is not None and issue_time <= previous_issue_time:
-            raise ValueError(
-                f"{label}: issue times must be strictly increasing "
-                f"({issue_time:g}s is not after {previous_issue_time:g}s)."
-            )
+            raise ValueError(f"{label}: issue times must be strictly increasing.")
         previous_issue_time = issue_time
-
         starts_at = item.get("starts_at", "train")
         if starts_at not in ("train", "previous_ma_end"):
-            raise ValueError(
-                f"{label}: starts_at must be 'train' or 'previous_ma_end', "
-                f"got {starts_at!r}."
-            )
+            raise ValueError(f"{label}: starts_at must be 'train' or 'previous_ma_end'.")
         if starts_at == "previous_ma_end" and not authorities:
-            raise ValueError(
-                f"{label}: the first movement authority cannot start at "
-                "'previous_ma_end'."
-            )
-
+            raise ValueError(f"{label}: first MA cannot start at previous_ma_end.")
         length_m = _number(item["length_m"], f"{label}: length_m")
         if length_m <= 0:
             raise ValueError(f"{label}: length_m must be greater than zero.")
-
-        speed_profile = _parse_profile(
-            item["speed_profile"], label, "speed_profile", "speed_mph", _check_speed
-        )
-        if "gradient_profile" in item:
-            gradient_profile = _parse_profile(
-                item["gradient_profile"], label, "gradient_profile",
-                "gradient", _no_check,
-            )
-        else:
-            gradient_profile = ()
-
-        for field_name, profile in (
-            ("speed_profile", speed_profile),
-            ("gradient_profile", gradient_profile),
-        ):
-            if not profile:
-                continue
-            total = sum(length for length, _ in profile)
-            if abs(total - length_m) > 1e-6 * max(1.0, length_m):
-                raise ValueError(
-                    f"{label}: {field_name} lengths add up to {total:g} m "
-                    f"but length_m is {length_m:g} m."
-                )
-
-        authorities.append(
-            MovementAuthority(
-                ma_id=ma_id,
-                issue_time=issue_time,
-                starts_at=starts_at,
-                length_m=length_m,
-                speed_profile=speed_profile,
-                gradient_profile=gradient_profile,
-            )
-        )
+        speed_profile = _parse_profile(item["speed_profile"], label, "speed_profile", "speed_mph", _check_speed)
+        gradient_profile = _parse_profile(item["gradient_profile"], label, "gradient_profile", "gradient", _no_check) if "gradient_profile" in item else ()
+        station_name = station_offset_from_end_m = station_dwell_time_seconds = None
+        station = item.get("station")
+        if station is not None:
+            if not isinstance(station, dict):
+                raise ValueError(f"{label}: station must be an object.")
+            station_name = station.get("name")
+            if not isinstance(station_name, str) or not station_name.strip():
+                raise ValueError(f"{label}: station.name must be a non-empty string.")
+            station_name = station_name.strip()
+            if "offset_from_end_m" not in station:
+                raise ValueError(f"{label}: station needs offset_from_end_m.")
+            station_offset_from_end_m = _number(station["offset_from_end_m"], f"{label}: station.offset_from_end_m")
+            if not 0 <= station_offset_from_end_m <= length_m:
+                raise ValueError(f"{label}: station offset must be within the MA length.")
+            station_dwell_time_seconds = _number(station.get("dwell_time_seconds", 10.0), f"{label}: station.dwell_time_seconds")
+            if station_dwell_time_seconds < 0:
+                raise ValueError(f"{label}: station dwell cannot be negative.")
+        for field_name, profile in (("speed_profile", speed_profile), ("gradient_profile", gradient_profile)):
+            if profile:
+                total = sum(length for length, _ in profile)
+                if abs(total - length_m) > 1e-6 * max(1.0, length_m):
+                    raise ValueError(f"{label}: {field_name} totals {total:g} m, expected {length_m:g} m.")
+        authorities.append(MovementAuthority(ma_id, issue_time, starts_at, length_m, speed_profile, gradient_profile, station_name, station_offset_from_end_m, station_dwell_time_seconds))
     return authorities
 
 
@@ -409,18 +465,32 @@ def issue_authority(
         start = previous.end_of_authority
         speed = [s for s in previous.speed if s.end > train_position]
         gradient = [g for g in previous.gradient if g.end > train_position]
+        stations = [
+            station for station in previous.stations if station[0] > train_position
+        ]
     else:
         start = train_position
         speed = []
         gradient = []
+        stations = []
 
     _append_segments(speed, start, authority.speed_profile)
     _append_segments(gradient, start, authority.gradient_profile)
+    if authority.station_name is not None:
+        station_position = (
+            start + authority.length_m - authority.station_offset_from_end_m
+        )
+        stations.append((
+            station_position,
+            authority.station_name,
+            authority.station_dwell_time_seconds or 0.0,
+        ))
     return ActiveAuthority(
         ma_id=authority.ma_id,
         speed=tuple(speed),
         gradient=tuple(gradient),
         end_of_authority=start + authority.length_m,
+        stations=tuple(stations),
     )
 
 
@@ -468,8 +538,8 @@ class Level2Simulation:
         self.duration = 0.0
         self._run(entry_speed_mph * MPH_TO_MPS)
 
-    def _ceiling(self, authority: ActiveAuthority | None, position: float) -> float:
-        """Highest speed (m/s) allowed at this position, incl. braking curves."""
+    def _base_ceiling(self, authority: ActiveAuthority | None, position: float) -> float:
+        """Permissible-speed ceiling, including EoA and future speed restrictions."""
         if authority is None:
             return 0.0
         ceiling = permitted_speed_mps(authority, position)
@@ -486,11 +556,27 @@ class Level2Simulation:
                     )
         return ceiling
 
+    def _ceiling(self, authority: ActiveAuthority | None, position: float) -> float:
+        """Actual speed ceiling, including station stopping targets."""
+        ceiling = self._base_ceiling(authority, position)
+        if authority is None:
+            return ceiling
+        for station_position, _station_name, _dwell_seconds in authority.stations:
+            distance = station_position - position
+            # Once the train has reached the station, it has passed that
+            # stopping target; it must be free to accelerate away again.
+            if distance > 1e-6:
+                station_ceiling = math.sqrt(
+                    2.0 * self.deceleration * max(distance, 0.0)
+                )
+                ceiling = min(ceiling, station_ceiling)
+        return ceiling
+
     def braking_curve_speed_mph(
         self, authority: ActiveAuthority | None, position: float
     ) -> float:
-        """Return the current speed ceiling, including active braking curves."""
-        return self._ceiling(authority, position) / MPH_TO_MPS
+        """Return the generic braking curve, excluding station-specific stops."""
+        return self._base_ceiling(authority, position) / MPH_TO_MPS
 
     def braking_target_mph(
         self, authority: ActiveAuthority | None, position: float
@@ -536,6 +622,34 @@ class Level2Simulation:
             return current_limit / MPH_TO_MPS
         return best_target / MPH_TO_MPS
 
+    def station_braking_curve_mph(
+        self, authority: ActiveAuthority | None, position: float
+    ) -> float | None:
+        """Return the braking speed for the nearest upcoming station stop.
+
+        A station is treated as a zero-speed target.  The nearest upcoming
+        station produces the most restrictive of the station stopping curves.
+        Return None when there is no upcoming station or when the station
+        curve does not constrain the existing permissible-speed ceiling.
+        """
+        if authority is None or not authority.stations:
+            return None
+
+        upcoming_distances = [
+            station_position - position
+            for station_position, _station_name, _dwell_seconds in authority.stations
+            if station_position > position + 1e-9
+        ]
+        if not upcoming_distances:
+            return None
+
+        distance = min(upcoming_distances)
+        station_curve_mps = math.sqrt(2.0 * self.deceleration * distance)
+        existing_ceiling_mps = self._base_ceiling(authority, position)
+        if station_curve_mps >= existing_ceiling_mps - 1e-9:
+            return None
+        return station_curve_mps / MPH_TO_MPS
+
     def _run(self, entry_speed_mps: float) -> None:
         dt = SIM_STEP_SECONDS
         position = 0.0
@@ -543,6 +657,7 @@ class Level2Simulation:
         authority: ActiveAuthority | None = None
         next_index = 0
         step = 0
+        dwell_remaining = 0.0
 
         self.positions.append(position)
         self.speeds.append(speed)
@@ -560,6 +675,16 @@ class Level2Simulation:
                 self._authorities.append(authority)
                 next_index += 1
 
+            # A station dwell advances simulation time without advancing the
+            # train. Once it expires, normal acceleration resumes.
+            if dwell_remaining > 1e-9:
+                speed = 0.0
+                dwell_remaining = max(0.0, dwell_remaining - dt)
+                step += 1
+                self.positions.append(position)
+                self.speeds.append(speed)
+                continue
+
             ceiling = self._ceiling(authority, position)
             finished = (
                 next_index >= len(self.authorities)
@@ -575,11 +700,29 @@ class Level2Simulation:
                 )
 
             previous_speed = speed
+            previous_position = position
             if speed > ceiling:
                 speed = max(ceiling, speed - self.deceleration * dt)
             elif speed < ceiling:
                 speed = min(ceiling, speed + self.acceleration * dt)
             position += 0.5 * (previous_speed + speed) * dt
+
+            # Snap the final integration step to the station, stop exactly,
+            # and begin the configured dwell. The station is then behind the
+            # train, so _ceiling no longer constrains acceleration away.
+            if authority is not None:
+                reached_station = next(
+                    (
+                        (station_position, dwell_seconds)
+                        for station_position, _station_name, dwell_seconds
+                        in authority.stations
+                        if previous_position < station_position <= position + 1e-9
+                    ),
+                    None,
+                )
+                if reached_station is not None:
+                    position, dwell_remaining = reached_station
+                    speed = 0.0
 
             if authority is not None and position >= authority.end_of_authority:
                 position = authority.end_of_authority
@@ -597,6 +740,18 @@ class Level2Simulation:
         j = bisect.bisect_right(self._issue_times, elapsed + 1e-9) - 1
         authority = self._authorities[j] if j >= 0 else None
         return self.positions[index], self.speeds[index] / MPH_TO_MPS, authority
+
+    def motion_state_at(self, elapsed: float) -> str | None:
+        """Return the train's actual motion trend: motoring, braking or None."""
+        index = min(max(int(elapsed / SIM_STEP_SECONDS + 1e-9), 0), len(self.speeds) - 1)
+        if index == 0:
+            return None
+        change = self.speeds[index] - self.speeds[index - 1]
+        if change > 1e-8:
+            return "motoring"
+        if change < -1e-8:
+            return "braking"
+        return None
 
 
 # --------------------------------------------------------------------------
@@ -697,6 +852,16 @@ class PlanningArea:
             marker.set("transform", f"matrix(1,0,0,1,0,{offset:.3f})")
             self.overlay_group.append(marker)
 
+        # The end of authority is itself a reduction to a 0 mph target.
+        # It has no following speed-profile segment, so add its decrease
+        # marker explicitly rather than relying on the change-marker loop.
+        eoa_distance = authority.end_of_authority - train_position
+        if 0 < eoa_distance <= PA_MAX_DISTANCE_M:
+            marker = deepcopy(self._decrease_template)
+            offset = distance_to_y(eoa_distance) - PA_MARKER_LINE_Y
+            marker.set("transform", f"matrix(1,0,0,1,0,{offset:.3f})")
+            self.overlay_group.append(marker)
+
     def _draw_gradient(self, y_top: float, y_bottom: float, gradient: float) -> None:
         height = y_bottom - y_top
         if height <= 0:
@@ -753,7 +918,11 @@ class SpeedHook:
         self._yellow_path = ET.Element(
             f"{{{SVG_NS}}}path", {"style": "fill:rgb(255,204,0);"}
         )
+        self._white_path = ET.Element(
+            f"{{{SVG_NS}}}path", {"style": "fill:#ffffff;"}
+        )
         arc_group.insert(list(arc_group).index(self._arc_path) + 1, self._yellow_path)
+        arc_group.insert(list(arc_group).index(self._yellow_path) + 1, self._white_path)
 
         hook_parent = find_by_id(root, "speed_hook")
         self._hook_group = next(child for child in hook_parent if child.get("id") is None)
@@ -796,22 +965,49 @@ class SpeedHook:
         )
 
     def update(
-        self, permitted_speed_mph: float, braking_target_mph: float | None = None
+        self,
+        permitted_speed_mph: float,
+        braking_curve_speed_mph: float | None = None,
+        braking_target_mph: float | None = None,
+        station_braking_mph: float | None = None,
     ) -> None:
-        speed = max(0.0, min(DIAL_MAX_MPH, permitted_speed_mph))
-        target = speed if braking_target_mph is None else max(
-            0.0, min(speed, braking_target_mph)
+        permitted = max(0.0, min(DIAL_MAX_MPH, permitted_speed_mph))
+        curve = permitted if braking_curve_speed_mph is None else max(
+            0.0, min(permitted, braking_curve_speed_mph)
+        )
+        target = curve if braking_target_mph is None else max(
+            0.0, min(curve, braking_target_mph)
         )
 
+        permitted_angle = self._angle_for_speed(permitted)
+        curve_angle = self._angle_for_speed(curve)
         target_angle = self._angle_for_speed(target)
-        end_angle = self._angle_for_speed(speed)
 
-        # Grey remains up to the target speed.  Yellow fills only the section
-        # between that target and the current braking-curve speed.
-        self._arc_path.set("d", self._sector_path(self._start_angle, target_angle))
-        self._yellow_path.set("d", self._sector_path(target_angle, end_angle))
+        # The grey arc always represents the actual permissible speed limit.
+        # The yellow section overlays it between the target restriction and
+        # the current generic braking curve.
+        self._arc_path.set(
+            "d", self._sector_path(self._start_angle, permitted_angle)
+        )
+        if curve < permitted - 1e-6 and curve > target + 1e-6:
+            self._yellow_path.set(
+                "d", self._sector_path(target_angle, curve_angle)
+            )
+        else:
+            self._yellow_path.set("d", "")
 
-        rotation = (speed - ARTWORK_SPEED_MPH) / DIAL_MAX_MPH * DIAL_SWEEP_DEGREES
+        # A station stop is shown as a white braking-curve sector.  It is
+        # deliberately drawn last so it overlays the normal speed arc.
+        if station_braking_mph is not None:
+            station_speed = max(0.0, min(permitted, station_braking_mph))
+            station_angle = self._angle_for_speed(station_speed)
+            self._white_path.set(
+                "d", self._sector_path(self._start_angle, station_angle)
+            )
+        else:
+            self._white_path.set("d", "")
+
+        rotation = (permitted - ARTWORK_SPEED_MPH) / DIAL_MAX_MPH * DIAL_SWEEP_DEGREES
         angle = math.radians(rotation)
         cos_a, sin_a = math.cos(angle), math.sin(angle)
         cx, cy = self._hook_centre
@@ -841,12 +1037,14 @@ def load_profile(profile_path: Path) -> dict:
             f"Invalid JSON in profile {profile_path}: {exc}"
         ) from exc
 
-    required_sections = ["train", "aws", "transition", "level2"]
-    for section in required_sections:
-        if section not in config or not isinstance(config[section], dict):
-            raise ValueError(
-                f"The profile must contain a '{section}' object."
-            )
+    if not isinstance(config, dict):
+        raise ValueError("The profile root must be a JSON object.")
+    if "train" not in config or not isinstance(config["train"], dict):
+        raise ValueError("The profile must contain a 'train' object.")
+    if "level2" not in config or not isinstance(config["level2"], dict):
+        raise ValueError("The profile must contain a 'level2' object.")
+    if "events" not in config or not isinstance(config["events"], list):
+        raise ValueError("The profile must contain an 'events' list.")
     return config
 
 
@@ -876,26 +1074,38 @@ def build_video(args: argparse.Namespace) -> None:
     config = load_profile(args.profile)
 
     train = config["train"]
-    aws = config["aws"]
-    transition = config["transition"]
-    level2 = config["level2"]
+    level2 = config.get("level2", {})
+    if not isinstance(level2, dict):
+        raise ValueError("'level2' must be an object.")
 
     initial_speed = float(train.get("initial_speed_mph", 0.0))
     target_speed = float(train["target_speed_mph"])
     acceleration = float(train["ntc_acceleration_mps2"])
-    aws_activate_at = float(aws["activate_at_seconds"])
-    aws_deactivate_at = float(aws["deactivate_at_seconds"])
-    transition_lead = float(
-        transition["level2_entry_after_target_speed_seconds"]
-    )
-    acknowledge_delay = float(transition["acknowledge_delay_seconds"])
-    acknowledge_duration = float(transition["acknowledge_duration_seconds"])
-    flash_interval = float(transition["flash_interval_seconds"])
     deceleration = float(level2["deceleration_mps2"])
     l2_acceleration = float(level2.get("acceleration_mps2", acceleration))
     anticipate = bool(level2.get("anticipate_speed_restrictions", True))
     hold_at_zero = float(level2.get("hold_at_zero_seconds", 0.0))
-    movement_authorities = parse_movement_authorities(level2)
+    ntc_acceleration_duration = (target_speed - initial_speed) * MPH_TO_MPS / acceleration
+    # Parse event times once the Level 2 entry event is known.
+    events, movement_authorities, transition_events = parse_timeline(config, 0.0)
+    level2_start_time = transition_events["level2_entry_time"]
+    events, movement_authorities, transition_events = parse_timeline(config, level2_start_time)
+    announcement_time = transition_events["announcement_time"]
+    acknowledge_time = transition_events["acknowledgement_time"]
+    acknowledge_duration = transition_events["acknowledgement_duration"]
+    flash_interval = transition_events["flash_interval"]
+    transition_lead = level2_start_time - announcement_time
+    acknowledge_delay = acknowledge_time - announcement_time
+    if announcement_time < ntc_acceleration_duration - 1e-4:
+        raise ValueError("The transition_announcement event cannot occur before the train reaches target speed.")
+    aws_events = [e for e in events if e["type"] == "aws"]
+    ato_events = [e for e in events if e["type"] == "engage_ato"]
+    aws_state_events = []
+    for event in aws_events:
+        action = event.get("action")
+        if action not in ("activate", "deactivate"):
+            raise ValueError("AWS events need action 'activate' or 'deactivate'.")
+        aws_state_events.append((event["time_seconds"], action == "activate"))
 
     svg_path = args.svg.expanduser().resolve()
     if not svg_path.is_file():
@@ -929,6 +1139,10 @@ def build_video(args: argparse.Namespace) -> None:
         "speed",
         "aws-unlit",
         "aws-lit",
+        "das-forbidden",
+        "ato",
+        "motoring",
+        "braking",
     ]
     if movement_authorities:
         required_ids += [
@@ -951,18 +1165,8 @@ def build_video(args: argparse.Namespace) -> None:
         raise ValueError("Level 2 acceleration must be greater than zero.")
     if args.fps <= 0 or args.width <= 0:
         raise ValueError("--fps and --width must be greater than zero.")
-    if transition_lead <= 0:
-        raise ValueError("Level 2 entry interval must be greater than zero.")
-    if acknowledge_delay < 0 or acknowledge_duration <= 0:
-        raise ValueError("Acknowledgement delay/duration must be valid.")
-    if flash_interval <= 0:
-        raise ValueError("Acknowledgement flash interval must be greater than zero.")
-    if acknowledge_delay + acknowledge_duration > transition_lead:
-        raise ValueError(
-            "The acknowledgement sequence must finish before Level 2 entry."
-        )
-    if aws_activate_at < 0 or aws_deactivate_at < aws_activate_at:
-        raise ValueError("AWS timings must be non-negative and deactivation cannot precede activation.")
+    if level2_start_time <= ntc_acceleration_duration:
+        raise ValueError("Level 2 entry must occur after the train reaches target speed.")
     if hold_at_zero < 0:
         raise ValueError("The hold at zero speed cannot be negative.")
 
@@ -977,11 +1181,6 @@ def build_video(args: argparse.Namespace) -> None:
     width = args.width + (args.width % 2)
     height = int(round(width * view_values[3] / view_values[2]))
     height += height % 2
-
-    ntc_acceleration_duration = (
-        (target_speed - initial_speed) * MPH_TO_MPS / acceleration
-    )
-    level2_start_time = ntc_acceleration_duration + transition_lead
 
     simulation = None
     planning_area = None
@@ -1019,6 +1218,11 @@ def build_video(args: argparse.Namespace) -> None:
 
     configure_ntc_start(root)
     set_aws_state(root, False)
+    set_ato_state(root, False)
+    aws_active = False
+    aws_event_index = 0
+    ato_active = False
+    ato_event_index = 0
 
     profile_name = config.get("profile_name", args.profile.stem)
     print(f"Profile: {profile_name}")
@@ -1047,23 +1251,35 @@ def build_video(args: argparse.Namespace) -> None:
                 f"({level2_start_time + authority.issue_time:.2f}s), "
                 f"{authority.length_m:g} m from {authority.starts_at}; {speeds}"
             )
+            if authority.station_name is not None:
+                print(
+                    f"    Station {authority.station_name!r}: "
+                    f"{authority.station_offset_from_end_m:g} m before MA end; "
+                    f"dwell {authority.station_dwell_time_seconds:g} s"
+                )
         print(
-            f"  Train stops {simulation.positions[-1]:.0f} m after Level 2 entry, "
-            f"{simulation.duration:.2f}s in"
+            f"  Level 2 simulation ends at {simulation.positions[-1]:.0f} m "
+            f"after {simulation.duration:.2f}s (including station dwells)"
         )
-    print(
-        f"AWS: activates at {aws_activate_at:g}s, "
-        f"deactivates at {aws_deactivate_at:g}s"
-    )
+    print(f"Timeline: {len(events)} events")
+    for event in events:
+        print(f"  {event['time_seconds']:8.3f}s  {event['type']}")
     print(f"Rendering {frame_count} frames at {args.fps} fps ({width}x{height})...")
 
     try:
         for frame_index in range(frame_count):
             elapsed = min(frame_index / args.fps, total_duration)
 
-            aws_active = aws_activate_at <= elapsed < aws_deactivate_at
+            while aws_event_index < len(aws_state_events) and aws_state_events[aws_event_index][0] <= elapsed + 1e-9:
+                aws_active = aws_state_events[aws_event_index][1]
+                aws_event_index += 1
             set_aws_state(root, aws_active)
 
+            while ato_event_index < len(ato_events) and ato_events[ato_event_index]["time_seconds"] <= elapsed + 1e-9:
+                ato_active = True
+                ato_event_index += 1
+
+            ato_motion = None
             if elapsed < ntc_acceleration_duration:
                 speed_mph = initial_speed + (
                     acceleration * elapsed / MPH_TO_MPS
@@ -1073,10 +1289,18 @@ def build_video(args: argparse.Namespace) -> None:
                 phase = "NTC — accelerating"
                 configure_ntc_start(root)
 
-            else:
-                transition_elapsed = elapsed - ntc_acceleration_duration
+            elif elapsed < announcement_time:
+                # The train has reached target speed but the transition event
+                # has not yet been scheduled to occur.
+                speed_mph = target_speed
+                transition_elapsed = None
+                phase = "NTC — at target speed"
+                configure_ntc_start(root)
 
-                if transition_elapsed < transition_lead:
+            else:
+                transition_elapsed = elapsed - announcement_time
+
+                if elapsed < level2_start_time:
                     speed_mph = target_speed
                     if transition_elapsed < 0.000001:
                         phase = "NTC — at target speed"
@@ -1111,10 +1335,13 @@ def build_video(args: argparse.Namespace) -> None:
                         )
                         if speed_mph <= 0.0:
                             phase = "L2 — stopped"
+                        else:
+                            ato_motion = "braking"
                     else:
                         position, speed_mph, authority = simulation.state_at(
                             level2_elapsed
                         )
+                        ato_motion = simulation.motion_state_at(level2_elapsed)
                         permitted_mph = (
                             permitted_speed_mps(authority, position) / MPH_TO_MPS
                         )
@@ -1125,7 +1352,15 @@ def build_video(args: argparse.Namespace) -> None:
                         braking_target_mph = simulation.braking_target_mph(
                             authority, position
                         )
-                        speed_hook.update(braking_curve_mph, braking_target_mph)
+                        station_braking_mph = simulation.station_braking_curve_mph(
+                            authority, position
+                        )
+                        speed_hook.update(
+                            permitted_mph,
+                            braking_curve_mph,
+                            braking_target_mph,
+                            station_braking_mph,
+                        )
                         if authority is None:
                             phase = "L2 — no movement authority"
                         elif speed_mph <= 0.0:
@@ -1136,6 +1371,7 @@ def build_video(args: argparse.Namespace) -> None:
                                 f"permitted {permitted_mph:.0f} mph"
                             )
 
+            set_ato_state(root, ato_active, ato_motion)
             set_speed_text(root, speed_mph)
             set_needle(root, speed_mph)
 

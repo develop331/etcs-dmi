@@ -1,36 +1,53 @@
 {
-  "profile_name": "Class 700 NTC to ETCS Level 2 with movement authorities",
+  "profile_name": "Class 700 \u2014 chronological event profile",
   "units": {
+    "time": "seconds from simulation start",
     "speed": "mph",
-    "acceleration": "m/s^2",
-    "time": "seconds",
     "distance": "m",
-    "gradient": "displayed value, positive = uphill"
+    "acceleration": "m/s^2",
+    "gradient": "displayed value; positive = uphill"
   },
   "train": {
     "initial_speed_mph": 0.0,
     "target_speed_mph": 30.0,
     "ntc_acceleration_mps2": 0.7
   },
-  "aws": {
-    "activate_at_seconds": 5.0,
-    "deactivate_at_seconds": 10.0
-  },
-  "transition": {
-    "level2_entry_after_target_speed_seconds": 10.0,
-    "acknowledge_delay_seconds": 3.0,
-    "acknowledge_duration_seconds": 2.0,
-    "flash_interval_seconds": 0.3
-  },
   "level2": {
     "deceleration_mps2": 0.7,
     "acceleration_mps2": 0.7,
     "anticipate_speed_restrictions": true,
-    "hold_at_zero_seconds": 2.0,
-    "movement_authorities": [
-      {
+    "hold_at_zero_seconds": 2.0
+  },
+  "events": [
+    {
+      "time_seconds": 5.0,
+      "type": "aws",
+      "action": "activate"
+    },
+    {
+      "time_seconds": 10.0,
+      "type": "aws",
+      "action": "deactivate"
+    },
+    {
+      "time_seconds": 19.158857,
+      "type": "transition_announcement"
+    },
+    {
+      "time_seconds": 22.158857,
+      "type": "transition_acknowledgement",
+      "duration_seconds": 2.0,
+      "flash_interval_seconds": 0.3
+    },
+    {
+      "time_seconds": 29.158857,
+      "type": "level2_entry"
+    },
+    {
+      "time_seconds": 29.158857,
+      "type": "movement_authority",
+      "authority": {
         "id": "MA1",
-        "issue_after_level2_entry_seconds": 0.0,
         "starts_at": "train",
         "length_m": 500,
         "speed_profile": [
@@ -45,10 +62,17 @@
             "gradient": 2
           }
         ]
-      },
-      {
+      }
+    },
+    {
+      "time_seconds": 35,
+      "type": "engage_ato"
+    },
+    {
+      "time_seconds": 39.158857,
+      "type": "movement_authority",
+      "authority": {
         "id": "MA2",
-        "issue_after_level2_entry_seconds": 10,
         "starts_at": "previous_ma_end",
         "length_m": 500,
         "speed_profile": [
@@ -62,11 +86,19 @@
             "length_m": 500,
             "gradient": -3
           }
-        ]
-      },
-      {
+        ],
+        "station": {
+          "name": "Big Station",
+          "offset_from_end_m": 40,
+          "dwell_time_seconds": 10
+        }
+      }
+    },
+    {
+      "time_seconds": 49.158857,
+      "type": "movement_authority",
+      "authority": {
         "id": "MA3",
-        "issue_after_level2_entry_seconds": 20.0,
         "starts_at": "previous_ma_end",
         "length_m": 1000,
         "speed_profile": [
@@ -86,6 +118,6 @@
           }
         ]
       }
-    ]
-  }
+    }
+  ]
 }

@@ -226,6 +226,46 @@
             </g>
         </g>
     </g>
+    <g id="ato">
+        <g transform="matrix(1,0,0,1,-5,0)">
+            <g transform="matrix(83.819918,0,0,83.819918,1881.195089,1716)">
+            </g>
+            <text x="1712px" y="1716px" style="font-family:'Arial-BoldMT', 'Arial', sans-serif;font-weight:700;font-size:83.82px;fill:rgb(0,255,22);">A<tspan x="1766.311px 1815.997px " y="1716px 1716px ">TO</tspan></text>
+        </g>
+        <rect x="1653.543" y="1553" width="270.457" height="262" style="fill:none;stroke:rgb(0,12,29);stroke-width:8.33px;"/>
+        <g>
+            <g transform="matrix(1,0,0,1,8,7)">
+                <path d="M2006.776,1930.868C2010.279,1904.331 2033.013,1886.308 2060.5,1886.308C2079.615,1886.308 2096.431,1896.226 2106.08,1911.192" style="fill:none;stroke:white;stroke-width:8.33px;"/>
+            </g>
+            <g transform="matrix(1,0,0,1,8,7)">
+                <path d="M1984.602,1930.868C1989.344,1893.186 2021.541,1864 2060.5,1864C2088.237,1864 2112.545,1878.793 2125.96,1900.913" style="fill:none;stroke:white;stroke-width:8.33px;"/>
+            </g>
+            <path d="M1992.629,1938.253L2012.964,1938.253" style="fill:none;stroke:white;stroke-width:8.33px;"/>
+            <g transform="matrix(1,0,0,1,-2,1)">
+                <circle cx="2073" cy="1679" r="86" style="fill:none;stroke:white;stroke-width:8.33px;"/>
+            </g>
+            <g transform="matrix(1.08291,0,0,1,-161.115969,-1)">
+                <path d="M1943.252,1682.797L1981.804,1682.797" style="fill:none;stroke:white;stroke-width:8px;"/>
+            </g>
+            <g transform="matrix(1.08291,0,0,1,52.884031,-1)">
+                <path d="M1943.252,1682.797L1981.804,1682.797" style="fill:none;stroke:white;stroke-width:8px;"/>
+            </g>
+            <g transform="matrix(0.161381,0.285258,-0.870369,0.4924,3466.855971,397.416296)">
+                <path d="M1985,1906L2008.792,1906L2008.792,1885L2178.126,1916.5L2008.792,1948L2008.792,1927L1985,1927" style="fill:none;stroke:white;stroke-width:11.2px;"/>
+            </g>
+            <rect x="2014.776" y="1986" width="108.2" height="52" style="fill:none;stroke:white;stroke-width:8.33px;"/>
+        </g>
+        <g id="motoring" transform="matrix(0.635294,0,0,0.635294,813.880803,620.011765)">
+            <g transform="matrix(118.744884,0,0,118.744884,2025,1711)">
+            </g>
+            <text x="1926.085px" y="1711px" style="font-family:'ArialMT', 'Arial', sans-serif;font-size:118.745px;fill:white;">M</text>
+        </g>
+        <g id="braking" transform="matrix(0.635294,0,0,0.635294,806.808497,620.011765)">
+            <g transform="matrix(118.744884,0,0,118.744884,2025,1711)">
+            </g>
+            <text x="1945.798px" y="1711px" style="font-family:'ArialMT', 'Arial', sans-serif;font-size:118.745px;fill:white;">B</text>
+        </g>
+    </g>
     <g id="rbc-connection">
         <g transform="matrix(1.49702,0,0,1,-101.889108,1)">
             <rect x="205" y="1839" width="16" height="95" style="fill:white;"/>
