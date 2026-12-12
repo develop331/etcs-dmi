@@ -8,9 +8,7 @@
     "gradient": "displayed value; positive = uphill"
   },
   "train": {
-    "initial_speed_mph": 0.0,
-    "target_speed_mph": 30.0,
-    "ntc_acceleration_mps2": 0.7
+    "initial_speed_mph": 0.0
   },
   "level2": {
     "deceleration_mps2": 0.7,
@@ -19,6 +17,12 @@
     "hold_at_zero_seconds": 2.0
   },
   "events": [
+    {
+      "time_seconds": 0.0,
+      "type": "ntc_speed_change",
+      "target_speed_mph": 15.0,
+      "acceleration_mps2": 0.5
+    },
     {
       "time_seconds": 5.0,
       "type": "aws",
@@ -30,21 +34,27 @@
       "action": "deactivate"
     },
     {
-      "time_seconds": 19.158857,
+      "time_seconds": 18.4112,
+      "type": "ntc_speed_change",
+      "target_speed_mph": 30.0,
+      "acceleration_mps2": 0.7
+    },
+    {
+      "time_seconds": 27.990629,
       "type": "transition_announcement"
     },
     {
-      "time_seconds": 22.158857,
+      "time_seconds": 30.990629,
       "type": "transition_acknowledgement",
       "duration_seconds": 2.0,
       "flash_interval_seconds": 0.3
     },
     {
-      "time_seconds": 29.158857,
+      "time_seconds": 37.990629,
       "type": "level2_entry"
     },
     {
-      "time_seconds": 29.158857,
+      "time_seconds": 37.990629,
       "type": "movement_authority",
       "authority": {
         "id": "MA1",
@@ -66,11 +76,11 @@
       }
     },
     {
-      "time_seconds": 35,
+      "time_seconds": 43.831772,
       "type": "engage_ato"
     },
     {
-      "time_seconds": 39.158857,
+      "time_seconds": 47.990629,
       "type": "movement_authority",
       "authority": {
         "id": "MA2",
@@ -96,7 +106,7 @@
       }
     },
     {
-      "time_seconds": 49.158857,
+      "time_seconds": 57.990629,
       "type": "movement_authority",
       "authority": {
         "id": "MA3",
@@ -121,12 +131,20 @@
       }
     },
     {
-      "time_seconds": 125.0,
+      "time_seconds": 58,
       "type": "system_message",
-      "message": "Stopped at Big Station"
+      "message": "Route B",
+      "duration_seconds": 30.0,
+      "alert": true
     },
     {
-      "time_seconds": 220.0,
+      "time_seconds": 133.831772,
+      "type": "system_message",
+      "message": "Stopped at Big Station",
+      "duration_seconds": 10.0
+    },
+    {
+      "time_seconds": 228.831772,
       "type": "movement_authority",
       "authority": {
         "id": "MA4",
@@ -160,8 +178,8 @@
       }
     },
     {
-      "time_seconds": 297,
-      "type":"movement_authority",
+      "time_seconds": 305.831772,
+      "type": "movement_authority",
       "authority": {
         "id": "MA5",
         "starts_at": "previous_ma_end",
@@ -179,6 +197,51 @@
           }
         ]
       }
+    },
+    {
+      "time_seconds": 318.831772,
+      "type": "ntc_transition_announcement"
+    },
+    {
+      "time_seconds": 323.831772,
+      "type": "ntc_transition_acknowledgement",
+      "duration_seconds": 2.0,
+      "flash_interval_seconds": 0.3
+    },
+    {
+      "time_seconds": 328.831772,
+      "type": "ntc_entry"
+    },
+    {
+      "time_seconds": 328.831772,
+      "type": "ntc_speed_change",
+      "target_speed_mph": 80.0,
+      "acceleration_mps2": 0.7
+    },
+    {
+      "time_seconds": 333.831772,
+      "type": "rbc_disconnect"
+    },
+    {
+      "time_seconds": 345.0,
+      "type": "aws",
+      "action": "activate"
+    },
+    {
+      "time_seconds": 379.0,
+      "type": "aws",
+      "action": "activate"
+    },
+    {
+      "time_seconds": 379.922058,
+      "type": "ntc_speed_change",
+      "target_speed_mph": 0.0,
+      "acceleration_mps2": -0.8
+    },
+    {
+      "time_seconds": 390.0,
+      "type": "aws",
+      "action": "deactivate"
     }
   ]
 }

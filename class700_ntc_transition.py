@@ -6,17 +6,25 @@ the complete simulation, not from Level 2 entry.
 
 Supported event types: ``aws`` (activate/deactivate),
 ``transition_announcement``, ``transition_acknowledgement``, ``level2_entry``,
-``engage_ato``, ``movement_authority`` and ``system_message``. Movement-authority
+``ntc_transition_announcement``, ``ntc_transition_acknowledgement``,
+``ntc_entry``, ``rbc_disconnect``, ``engage_ato``, ``movement_authority``
+and ``system_message``. Movement-authority
 event data is held in its ``authority`` object.
 
 A ``system_message`` event looks like::
 
     {"time_seconds": 29.2, "type": "system_message",
      "message": "Entered Level 2",          # required; long text wraps onto extra lines
-     "duration_seconds": 10}                # optional; omitted = stays until scrolled off
+     "duration_seconds": 10,                # optional; omitted = stays until scrolled off
+     "alert": true}                          # optional; true plays etcs-info.mp3 when sent
 
 The time shown beside the message is the event time, i.e. the time since the
 start of the simulation, formatted MM:SS (H:MM:SS from one hour).
+
+A movement authority may be distance-based (``length_m`` plus ``speed_profile``)
+or time-based (``duration_seconds`` plus ``top_speed_mph``). A time-based
+authority applies its speed ceiling for the specified duration and brakes the
+train to a stop by expiry. Time-based authorities use ``starts_at: "train"``.
 
 A movement authority may carry an optional ``"line_name"`` (inside its
 ``authority`` object).  The name is shown in the line name label while the train
@@ -35,6 +43,7 @@ their defaults)::
 from __future__ import annotations
 
 import argparse
+import array
 import bisect
 import json
 import math
@@ -42,6 +51,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import wave
 import xml.etree.ElementTree as ET
 from copy import deepcopy
 from dataclasses import dataclass
@@ -161,9 +171,93 @@ def set_visible(root: ET.Element, element_id: str, visible: bool) -> None:
 
 
 def set_aws_state(root: ET.Element, active: bool) -> None:
-    """Show the lit or unlit AWS sunflower depending on its active state."""
+    """Show the normal AWS lit/unlit indicators for the current AWS state."""
     set_visible(root, "aws-unlit", not active)
     set_visible(root, "aws-lit", active)
+
+
+def hide_aws_lit(root: ET.Element) -> None:
+    """Hide only the SVG element 'aws-lit' while an AWS tone is sounding."""
+    set_visible(root, "aws-lit", False)
+
+
+def write_tone_wav(path: Path, frequency: float, duration: float,
+                   sample_rate: int = 44100, fade_out: bool = False) -> None:
+    """Write a mono sine-wave tone, optionally fading linearly to silence."""
+    count = max(1, int(round(duration * sample_rate)))
+    pcm = array.array("h")
+    for index in range(count):
+        amplitude = 0.65
+        if fade_out:
+            amplitude *= 1.0 - index / max(1, count - 1)
+        sample = int(round(32767.0 * amplitude * math.sin(
+            2.0 * math.pi * frequency * index / sample_rate
+        )))
+        pcm.append(max(-32768, min(32767, sample)))
+    if sys.byteorder != "little":
+        pcm.byteswap()
+    with wave.open(str(path), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(sample_rate)
+        wav.writeframes(pcm.tobytes())
+
+
+def mux_simulation_audio(ffmpeg: str, output_path: Path, etcs_audio: Path,
+                         audio_events: list[tuple[float, str]],
+                         temp_dir: Path) -> None:
+    """Mix timed ETCS notifier and AWS tones into the rendered MP4."""
+    if not audio_events:
+        return
+    if not etcs_audio.is_file():
+        raise FileNotFoundError(f"ETCS notifier audio not found: {etcs_audio}")
+
+    command = [ffmpeg, "-hide_banner", "-loglevel", "warning", "-y", "-i", str(output_path)]
+    filters = []
+    labels = []
+    input_index = 1
+    for event_index, (start, kind) in enumerate(audio_events):
+        if kind == "etcs":
+            command += ["-i", str(etcs_audio)]
+            duration_filter = "atrim=duration=1.764"
+        elif kind == "aws_horn":
+            tone_path = temp_dir / f"aws_horn_{event_index}.wav"
+            write_tone_wav(tone_path, 800.0, 0.4)
+            command += ["-i", str(tone_path)]
+            duration_filter = "atrim=duration=0.4"
+        elif kind == "aws_chime":
+            tone_path = temp_dir / f"aws_chime_{event_index}.wav"
+            write_tone_wav(tone_path, 1200.0, 1.25, fade_out=True)
+            command += ["-i", str(tone_path)]
+            duration_filter = "atrim=duration=1.25"
+        else:
+            continue
+        label = f"a{event_index}"
+        delay_ms = max(0, int(round(start * 1000)))
+        filters.append(
+            f"[{input_index}:a]{duration_filter},adelay={delay_ms}|{delay_ms}[{label}]"
+        )
+        labels.append(f"[{label}]")
+        input_index += 1
+
+    if not labels:
+        return
+    # Keep the audio stream alive with silence after the final alert.  Without
+    # apad, -shortest below truncates the video when the last sound finishes.
+    filters.append(
+        "".join(labels)
+        + f"amix=inputs={len(labels)}:duration=longest:normalize=0,apad[aout]"
+    )
+    command += [
+        "-filter_complex", ";".join(filters),
+        "-map", "0:v:0", "-map", "[aout]",
+        "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+        "-shortest", "-movflags", "+faststart", str(output_path),
+    ]
+    temp_video = temp_dir / "video_with_audio.mp4"
+    command[-1] = str(temp_video)
+    subprocess.run(command, check=True)
+    temp_video.replace(output_path)
 
 
 def set_ato_state(root: ET.Element, active: bool, motion: str | None = None) -> None:
@@ -262,6 +356,9 @@ def configure_ntc_start(root: ET.Element) -> None:
     set_visible(root, "exclusively-l2", False)
     set_visible(root, "rbc-connection", False)
     set_visible(root, "transition-ntc-to-l2", False)
+    set_visible(root, "transition-l2-to-ntc", False)
+    set_visible(root, "ntc-transition-announcement", False)
+    set_visible(root, "ntc-transition-acknowledge", False)
 
 
 def apply_transition_state(
@@ -309,6 +406,59 @@ def apply_transition_state(
     return "NTC — acknowledgement assumed"
 
 
+def apply_l2_to_ntc_transition(
+    root: ET.Element,
+    transition_elapsed: float,
+    announcement_duration: float,
+    acknowledge_duration: float,
+    flash_interval: float,
+    post_ack_announcement_duration: float,
+    rbc_disconnect_delay: float,
+) -> str:
+    """Apply the Level 2 -> NTC sequence and update SVG mode indicators."""
+    acknowledge_start = announcement_duration
+    acknowledge_end = acknowledge_start + acknowledge_duration
+    ntc_entry = acknowledge_end + post_ack_announcement_duration
+
+    set_visible(root, "ntc-and-l2", True)
+    set_visible(root, "transition-l2-to-ntc", True)
+
+    if transition_elapsed < announcement_duration:
+        set_visible(root, "ntc-transition-announcement", True)
+        set_visible(root, "ntc-transition-acknowledge", False)
+        set_visible(root, "exclusively-l2", True)
+        set_visible(root, "exclusively-ntc", False)
+        set_visible(root, "rbc-connection", True)
+        return "L2 — transition to NTC announced"
+
+    if transition_elapsed < acknowledge_end:
+        flash_phase = int((transition_elapsed - acknowledge_start) / flash_interval)
+        set_visible(root, "ntc-transition-announcement", False)
+        set_visible(root, "ntc-transition-acknowledge", flash_phase % 2 == 0)
+        set_visible(root, "exclusively-l2", True)
+        set_visible(root, "exclusively-ntc", False)
+        set_visible(root, "rbc-connection", True)
+        return "L2 — transition acknowledgement flashing"
+
+    set_visible(root, "ntc-transition-acknowledge", False)
+    if transition_elapsed < ntc_entry:
+        set_visible(root, "ntc-transition-announcement", True)
+        set_visible(root, "exclusively-l2", True)
+        set_visible(root, "exclusively-ntc", False)
+        set_visible(root, "rbc-connection", True)
+        return "L2 — transition acknowledged; changing to NTC"
+
+    set_visible(root, "ntc-transition-announcement", False)
+    set_visible(root, "transition-l2-to-ntc", False)
+    set_visible(root, "exclusively-l2", False)
+    set_visible(root, "exclusively-ntc", True)
+    if transition_elapsed >= ntc_entry + rbc_disconnect_delay:
+        set_visible(root, "rbc-connection", False)
+    else:
+        set_visible(root, "rbc-connection", True)
+    return "NTC — radio connection disconnecting" if transition_elapsed < ntc_entry + rbc_disconnect_delay else "NTC — RBC disconnected"
+
+
 # --------------------------------------------------------------------------
 # Movement authorities: data, parsing and validation
 # --------------------------------------------------------------------------
@@ -319,13 +469,15 @@ class MovementAuthority:
     ma_id: str
     issue_time: float                 # seconds after Level 2 entry
     starts_at: str                    # "train" or "previous_ma_end"
-    length_m: float
+    length_m: float | None
     speed_profile: tuple              # ((length_m, speed_mph), ...)
     gradient_profile: tuple           # ((length_m, gradient), ...)
     station_name: str | None
     station_offset_from_end_m: float | None
     station_dwell_time_seconds: float | None
     line_name: str | None = None
+    duration_seconds: float | None = None
+    top_speed_mph: float | None = None
 
 
 @dataclass(frozen=True)
@@ -345,6 +497,8 @@ class ActiveAuthority:
     end_of_authority: float
     stations: tuple                   # ((absolute_position_m, name, dwell_seconds), ...)
     lines: tuple = ()                 # ((start_m, end_m, line name or None), ...)
+    time_end_seconds: float | None = None
+    top_speed_mph: float | None = None
 
 
 def _number(value, what: str) -> float:
@@ -413,7 +567,7 @@ def parse_timeline(config: dict, level2_start_time: float) -> tuple[list[dict], 
         previous_time = event_time
         events.append(dict(item, time_seconds=event_time))
 
-    allowed = {"aws", "transition_announcement", "transition_acknowledgement", "level2_entry", "engage_ato", "movement_authority", "system_message"}
+    allowed = {"aws", "transition_announcement", "transition_acknowledgement", "level2_entry", "ntc_transition_announcement", "ntc_transition_acknowledgement", "ntc_entry", "rbc_disconnect", "ntc_speed_change", "engage_ato", "movement_authority", "system_message"}
     for index, event in enumerate(events, start=1):
         if event["type"] not in allowed:
             raise ValueError(f"events[{index}]: unsupported event type {event['type']!r}.")
@@ -440,6 +594,27 @@ def parse_timeline(config: dict, level2_start_time: float) -> tuple[list[dict], 
     if acknowledgement["time_seconds"] + ack_duration > entry["time_seconds"]:
         raise ValueError("The acknowledgement event must finish before Level 2 entry.")
 
+    # The reverse transition is also fully event-driven. These timestamps are
+    # absolute seconds from simulation start, just like the NTC -> L2 events.
+    reverse_announcement = [e for e in events if e["type"] == "ntc_transition_announcement"]
+    reverse_acknowledgement = [e for e in events if e["type"] == "ntc_transition_acknowledgement"]
+    ntc_entries = [e for e in events if e["type"] == "ntc_entry"]
+    rbc_disconnects = [e for e in events if e["type"] == "rbc_disconnect"]
+    if not (len(reverse_announcement) == len(reverse_acknowledgement) == len(ntc_entries) == len(rbc_disconnects) == 1):
+        raise ValueError("Events must contain exactly one ntc_transition_announcement, ntc_transition_acknowledgement, ntc_entry and rbc_disconnect.")
+    reverse_announcement = reverse_announcement[0]
+    reverse_acknowledgement = reverse_acknowledgement[0]
+    ntc_entry = ntc_entries[0]
+    rbc_disconnect = rbc_disconnects[0]
+    reverse_ack_duration = _number(reverse_acknowledgement.get("duration_seconds", 2.0), "ntc_transition_acknowledgement duration_seconds")
+    reverse_flash_interval = _number(reverse_acknowledgement.get("flash_interval_seconds", 0.3), "ntc_transition_acknowledgement flash_interval_seconds")
+    if reverse_ack_duration <= 0 or reverse_flash_interval <= 0:
+        raise ValueError("NTC transition acknowledgement duration and flash interval must be greater than zero.")
+    if not (reverse_announcement["time_seconds"] < reverse_acknowledgement["time_seconds"] < ntc_entry["time_seconds"] <= rbc_disconnect["time_seconds"]):
+        raise ValueError("Reverse transition events must be ordered: announcement, acknowledgement, NTC entry, then RBC disconnection.")
+    if reverse_acknowledgement["time_seconds"] + reverse_ack_duration > ntc_entry["time_seconds"]:
+        raise ValueError("The NTC transition acknowledgement must finish before ntc_entry.")
+
     authorities = []
     for index, event in enumerate(events, start=1):
         if event["type"] != "movement_authority":
@@ -464,8 +639,88 @@ def parse_timeline(config: dict, level2_start_time: float) -> tuple[list[dict], 
         "acknowledgement_duration": ack_duration,
         "flash_interval": flash_interval,
         "level2_entry_time": entry["time_seconds"],
+        "ntc_transition_announcement_time": reverse_announcement["time_seconds"],
+        "ntc_transition_acknowledgement_time": reverse_acknowledgement["time_seconds"],
+        "ntc_transition_acknowledgement_duration": reverse_ack_duration,
+        "ntc_transition_flash_interval": reverse_flash_interval,
+        "ntc_entry_time": ntc_entry["time_seconds"],
+        "rbc_disconnect_time": rbc_disconnect["time_seconds"],
     }
 
+
+
+def build_ntc_speed_segments(events: list[dict], start_time: float, end_time: float | None = None, initial_speed_mph: float = 0.0):
+    """Build constant-acceleration NTC segments from ntc_speed_change events.
+
+    Each event starts from the speed reached at its timestamp; absent acceleration
+    defaults to +/-0.7 m/s² according to the direction of the target change.
+    Between events, the previous target speed is held.
+    """
+    changes = [e for e in events if e["type"] == "ntc_speed_change"
+               and e["time_seconds"] >= start_time - 1e-9
+               and (end_time is None or e["time_seconds"] < end_time - 1e-9)]
+    changes.sort(key=lambda e: e["time_seconds"])
+    if not changes:
+        return []
+    segments = []
+    current_speed = float(initial_speed_mph)
+    previous_time = start_time
+    for event in changes:
+        t = event["time_seconds"]
+        # Advance the previous segment to this event time.
+        if segments:
+            prev = segments[-1]
+            dt = max(0.0, t - prev["time"])
+            current_speed = _speed_after_segment(prev, dt)
+        target = _number(event.get("target_speed_mph"), "ntc_speed_change target_speed_mph")
+        if target < 0:
+            raise ValueError("ntc_speed_change target_speed_mph cannot be negative.")
+        delta = target - current_speed
+        raw_accel = event.get("acceleration_mps2")
+        if raw_accel is None:
+            accel = 0.7 if delta >= 0 else -0.7
+        else:
+            accel = _number(raw_accel, "ntc_speed_change acceleration_mps2")
+        if abs(delta) > 1e-7 and abs(accel) < 1e-9:
+            raise ValueError("ntc_speed_change acceleration_mps2 cannot be zero when target differs from current speed.")
+        if delta > 1e-7 and accel < 0 or delta < -1e-7 and accel > 0:
+            raise ValueError("ntc_speed_change acceleration sign must point towards target_speed_mph.")
+        start_mps = current_speed * MPH_TO_MPS
+        target_mps = target * MPH_TO_MPS
+        duration = abs(target_mps - start_mps) / abs(accel) if abs(accel) > 1e-12 else 0.0
+        segments.append({"time": t, "start_mph": current_speed, "target_mph": target,
+                         "acceleration": accel, "duration": duration})
+        current_speed = target
+        previous_time = t
+    return segments
+
+def _speed_after_segment(segment: dict, elapsed: float) -> float:
+    if elapsed <= 0:
+        return segment["start_mph"]
+    a = segment["acceleration"]
+    v = segment["start_mph"] * MPH_TO_MPS + a * min(elapsed, segment["duration"])
+    return max(0.0, v / MPH_TO_MPS)
+
+def ntc_speed_at(segments: list[dict], elapsed: float, fallback: float = 0.0) -> float:
+    if not segments:
+        return fallback
+    active = None
+    for segment in segments:
+        if segment["time"] <= elapsed + 1e-9:
+            active = segment
+        else:
+            break
+    if active is None:
+        return fallback
+    value = _speed_after_segment(active, elapsed - active["time"])
+    lo = min(active["start_mph"], active["target_mph"])
+    hi = max(active["start_mph"], active["target_mph"])
+    return min(hi, max(lo, value))
+
+def ntc_profile_end(segments: list[dict], fallback_time: float) -> float:
+    if not segments:
+        return fallback_time
+    return max(fallback_time, max(x["time"] + x["duration"] for x in segments))
 
 def line_name_text_width(text: str) -> float:
     """Approximate rendered width of text in the line name label font."""
@@ -495,7 +750,7 @@ def _parse_line_name(value, label: str) -> str | None:
 
 
 def parse_movement_authorities_legacy(level2: dict) -> list[MovementAuthority]:
-    """Parse the internal MA representation used by the physics engine."""
+    """Parse distance-based and optional time-based movement authorities."""
     raw = level2.get("movement_authorities", [])
     if not isinstance(raw, list):
         raise ValueError("movement_authorities must be a list.")
@@ -507,9 +762,8 @@ def parse_movement_authorities_legacy(level2: dict) -> list[MovementAuthority]:
             raise ValueError(f"movement_authorities[{index}] must be an object.")
         ma_id = str(item.get("id", f"MA{index}"))
         label = f"Movement authority {ma_id!r}"
-        for key in ("issue_after_level2_entry_seconds", "length_m", "speed_profile"):
-            if key not in item:
-                raise ValueError(f"{label} is missing required field '{key}'.")
+        if "issue_after_level2_entry_seconds" not in item:
+            raise ValueError(f"{label} is missing required field 'issue_after_level2_entry_seconds'.")
         issue_time = _number(item["issue_after_level2_entry_seconds"], f"{label}: issue time")
         if issue_time < 0:
             raise ValueError(f"{label}: issue time cannot be negative.")
@@ -519,6 +773,32 @@ def parse_movement_authorities_legacy(level2: dict) -> list[MovementAuthority]:
         starts_at = item.get("starts_at", "train")
         if starts_at not in ("train", "previous_ma_end"):
             raise ValueError(f"{label}: starts_at must be 'train' or 'previous_ma_end'.")
+
+        is_time_based = "duration_seconds" in item or "top_speed_mph" in item
+        if starts_at == "previous_ma_end" and authorities and authorities[-1].duration_seconds is not None:
+            raise ValueError(f"{label}: starts_at='previous_ma_end' cannot follow a time-based MA; use starts_at='train'.")
+        if is_time_based:
+            if not ("duration_seconds" in item and "top_speed_mph" in item):
+                raise ValueError(f"{label}: time-based MAs need both 'duration_seconds' and 'top_speed_mph'.")
+            if starts_at != "train":
+                raise ValueError(f"{label}: time-based MAs must use starts_at='train'.")
+            if any(key in item for key in ("length_m", "speed_profile", "gradient_profile", "station")):
+                raise ValueError(f"{label}: time-based MAs use duration_seconds/top_speed_mph and cannot include distance-based profile or station fields.")
+            duration = _number(item["duration_seconds"], f"{label}: duration_seconds")
+            top_speed = _number(item["top_speed_mph"], f"{label}: top_speed_mph")
+            if duration <= 0:
+                raise ValueError(f"{label}: duration_seconds must be greater than zero.")
+            _check_speed(top_speed, label)
+            line_name = _parse_line_name(item.get("line_name"), label)
+            authorities.append(MovementAuthority(
+                ma_id, issue_time, starts_at, None, (), (), None, None, None,
+                line_name, duration, top_speed,
+            ))
+            continue
+
+        for key in ("length_m", "speed_profile"):
+            if key not in item:
+                raise ValueError(f"{label} is missing required field '{key}'.")
         if starts_at == "previous_ma_end" and not authorities:
             raise ValueError(f"{label}: first MA cannot start at previous_ma_end.")
         length_m = _number(item["length_m"], f"{label}: length_m")
@@ -549,7 +829,10 @@ def parse_movement_authorities_legacy(level2: dict) -> list[MovementAuthority]:
                 total = sum(length for length, _ in profile)
                 if abs(total - length_m) > 1e-6 * max(1.0, length_m):
                     raise ValueError(f"{label}: {field_name} totals {total:g} m, expected {length_m:g} m.")
-        authorities.append(MovementAuthority(ma_id, issue_time, starts_at, length_m, speed_profile, gradient_profile, station_name, station_offset_from_end_m, station_dwell_time_seconds, line_name))
+        authorities.append(MovementAuthority(
+            ma_id, issue_time, starts_at, length_m, speed_profile, gradient_profile,
+            station_name, station_offset_from_end_m, station_dwell_time_seconds, line_name,
+        ))
     return authorities
 
 
@@ -565,8 +848,20 @@ def issue_authority(
     previous: ActiveAuthority | None,
     authority: MovementAuthority,
     train_position: float,
+    elapsed: float = 0.0,
 ) -> ActiveAuthority:
     """Work out the active authority when a new MA is issued."""
+    if authority.duration_seconds is not None:
+        predicted_distance = authority.top_speed_mph * MPH_TO_MPS * authority.duration_seconds
+        return ActiveAuthority(
+            ma_id=authority.ma_id,
+            speed=(Segment(train_position, train_position + predicted_distance, authority.top_speed_mph),),
+            gradient=(),
+            end_of_authority=train_position + predicted_distance,
+            stations=(), lines=((train_position, train_position + predicted_distance, authority.line_name),),
+            time_end_seconds=elapsed + authority.duration_seconds,
+            top_speed_mph=authority.top_speed_mph,
+        )
     if authority.starts_at == "previous_ma_end" and previous is not None:
         start = previous.end_of_authority
         speed = [s for s in previous.speed if s.end > train_position]
@@ -604,9 +899,15 @@ def issue_authority(
     )
 
 
-def permitted_speed_mps(authority: ActiveAuthority | None, position: float) -> float:
+def permitted_speed_mps(authority: ActiveAuthority | None, position: float, elapsed: float | None = None) -> float:
     """Permitted speed at the train's position (0 with no authority)."""
-    if authority is None or position >= authority.end_of_authority - 1e-9:
+    if authority is None:
+        return 0.0
+    if authority.time_end_seconds is not None:
+        if elapsed is None or elapsed >= authority.time_end_seconds - 1e-9:
+            return 0.0
+        return authority.top_speed_mph * MPH_TO_MPS
+    if position >= authority.end_of_authority - 1e-9:
         return 0.0
     for segment in authority.speed:
         if segment.start - 1e-9 <= position < segment.end:
@@ -677,17 +978,24 @@ class Level2Simulation:
         that margin is a legitimate stopping point, so the train may go as far
         as the last such station.
         """
+        if authority.time_end_seconds is not None:
+            return float("inf")
         stop = authority.end_of_authority - self.eoa_margin
         for station_position, _station_name, _dwell_seconds in authority.stations:
             if station_position > stop:
                 stop = station_position
         return stop
 
-    def _base_ceiling(self, authority: ActiveAuthority | None, position: float) -> float:
+    def _base_ceiling(self, authority: ActiveAuthority | None, position: float, elapsed: float | None = None) -> float:
         """Permissible-speed ceiling, including EoA and future speed restrictions."""
         if authority is None:
             return 0.0
-        ceiling = permitted_speed_mps(authority, position)
+        ceiling = permitted_speed_mps(authority, position, elapsed)
+        if authority.time_end_seconds is not None:
+            remaining = max(0.0, authority.time_end_seconds - (elapsed or 0.0))
+            # Maximum speed from which the train can stop by the authority expiry.
+            ceiling = min(ceiling, self.deceleration * remaining)
+            return ceiling
         distance_to_end = max(self._stop_position(authority) - position, 0.0)
         ceiling = min(ceiling, math.sqrt(2.0 * self.deceleration * distance_to_end))
         if self.anticipate:
@@ -701,9 +1009,9 @@ class Level2Simulation:
                     )
         return ceiling
 
-    def _ceiling(self, authority: ActiveAuthority | None, position: float) -> float:
+    def _ceiling(self, authority: ActiveAuthority | None, position: float, elapsed: float | None = None) -> float:
         """Actual speed ceiling, including station stopping targets."""
-        ceiling = self._base_ceiling(authority, position)
+        ceiling = self._base_ceiling(authority, position, elapsed)
         if authority is None:
             return ceiling
         for station_position, _station_name, _dwell_seconds in authority.stations:
@@ -724,7 +1032,7 @@ class Level2Simulation:
         return self._base_ceiling(authority, position) / MPH_TO_MPS
 
     def braking_target_mph(
-        self, authority: ActiveAuthority | None, position: float
+        self, authority: ActiveAuthority | None, position: float, elapsed: float | None = None
     ) -> float:
         """Return the target speed responsible for the active braking curve.
 
@@ -732,12 +1040,15 @@ class Level2Simulation:
         end of authority).  If no braking curve currently constrains the
         permitted speed, the current permitted speed is returned.
         """
-        current_limit = permitted_speed_mps(authority, position)
+        current_limit = permitted_speed_mps(authority, position, elapsed)
         if authority is None or current_limit <= 0.0:
             return 0.0
 
         best_curve = current_limit
         best_target = current_limit
+        if authority.time_end_seconds is not None:
+            remaining = max(0.0, authority.time_end_seconds - (elapsed or 0.0))
+            return min(current_limit, self.deceleration * remaining) / MPH_TO_MPS
 
         # The end of the movement authority is a zero-speed target.
         distance_to_end = max(self._stop_position(authority) - position, 0.0)
@@ -772,6 +1083,7 @@ class Level2Simulation:
         authority: ActiveAuthority | None,
         position: float,
         speed_mph: float,
+        elapsed: float | None = None,
     ) -> tuple[float | None, float | None]:
         """Return (braking curve, target) in mph for the yellow arc section.
 
@@ -781,10 +1093,11 @@ class Level2Simulation:
         after a station stop with a lower limit ahead), is not required to
         brake, so (None, None) is returned and no yellow section is drawn.
         """
-        target = self.braking_target_mph(authority, position)
+        target = self.braking_target_mph(authority, position, elapsed)
         if speed_mph <= target + 1e-3:
             return None, None
-        return self.braking_curve_speed_mph(authority, position), target
+        curve = self._base_ceiling(authority, position, elapsed) / MPH_TO_MPS
+        return curve, target
 
     def station_braking_curve_mph(
         self, authority: ActiveAuthority | None, position: float
@@ -835,8 +1148,18 @@ class Level2Simulation:
                 next_index < len(self.authorities)
                 and self.authorities[next_index].issue_time <= elapsed + 1e-9
             ):
+                next_authority = self.authorities[next_index]
+                if (
+                    next_authority.duration_seconds is not None
+                    and speed > self.deceleration * next_authority.duration_seconds + 1e-6
+                ):
+                    raise ValueError(
+                        f"Time-based movement authority {next_authority.ma_id!r} "
+                        f"does not provide enough time to stop from the current speed "
+                        f"({speed / MPH_TO_MPS:.1f} mph); increase duration_seconds."
+                    )
                 authority = issue_authority(
-                    authority, self.authorities[next_index], position
+                    authority, next_authority, position, elapsed
                 )
                 self._issue_times.append(elapsed)
                 self._authorities.append(authority)
@@ -852,7 +1175,7 @@ class Level2Simulation:
                 self.speeds.append(speed)
                 continue
 
-            ceiling = self._ceiling(authority, position)
+            ceiling = self._ceiling(authority, position, elapsed)
 
             # Defensive departure: a train standing at a station only sets off
             # once enough authority is ahead of it.
@@ -1235,6 +1558,7 @@ class SystemMessage:
     text: str
     lines: tuple                      # text wrapped to the width of the message area
     end_time: float | None            # None = stays until scrolled off
+    alert: bool                       # play ETCS notifier when this message is sent
 
 
 def message_text_width(text: str) -> float:
@@ -1291,7 +1615,12 @@ def parse_system_messages(events: list[dict]) -> list[SystemMessage]:
             if duration <= 0:
                 raise ValueError(f"{where}: duration_seconds must be greater than zero.")
             end_time = event["time_seconds"] + duration
-        messages.append(SystemMessage(event["time_seconds"], text, tuple(lines), end_time))
+        alert = event.get("alert", False)
+        if not isinstance(alert, bool):
+            raise ValueError(f"{where}: 'alert' must be true or false.")
+        messages.append(
+            SystemMessage(event["time_seconds"], text, tuple(lines), end_time, alert)
+        )
     return messages
 
 
@@ -1437,16 +1766,13 @@ def build_video(args: argparse.Namespace) -> None:
     if not isinstance(level2, dict):
         raise ValueError("'level2' must be an object.")
 
-    initial_speed = float(train.get("initial_speed_mph", 0.0))
-    target_speed = float(train["target_speed_mph"])
-    acceleration = float(train["ntc_acceleration_mps2"])
+    initial_speed = 0.0
     deceleration = float(level2["deceleration_mps2"])
-    l2_acceleration = float(level2.get("acceleration_mps2", acceleration))
+    l2_acceleration = float(level2.get("acceleration_mps2", 0.7))
     anticipate = bool(level2.get("anticipate_speed_restrictions", True))
     hold_at_zero = float(level2.get("hold_at_zero_seconds", 0.0))
     eoa_margin = float(level2.get("eoa_margin_m", 20.0))
     min_departure_authority = float(level2.get("station_departure_min_authority_m", 50.0))
-    ntc_acceleration_duration = (target_speed - initial_speed) * MPH_TO_MPS / acceleration
     # Parse event times once the Level 2 entry event is known.
     events, movement_authorities, transition_events = parse_timeline(config, 0.0)
     level2_start_time = transition_events["level2_entry_time"]
@@ -1457,8 +1783,15 @@ def build_video(args: argparse.Namespace) -> None:
     flash_interval = transition_events["flash_interval"]
     transition_lead = level2_start_time - announcement_time
     acknowledge_delay = acknowledge_time - announcement_time
-    if announcement_time < ntc_acceleration_duration - 1e-4:
-        raise ValueError("The transition_announcement event cannot occur before the train reaches target speed.")
+    reverse_announcement_time = transition_events["ntc_transition_announcement_time"]
+    reverse_acknowledgement_time = transition_events["ntc_transition_acknowledgement_time"]
+    reverse_acknowledgement_duration = transition_events["ntc_transition_acknowledgement_duration"]
+    reverse_flash_interval = transition_events["ntc_transition_flash_interval"]
+    ntc_entry_time = transition_events["ntc_entry_time"]
+    rbc_disconnect_time = transition_events["rbc_disconnect_time"]
+    reverse_announcement_duration = reverse_acknowledgement_time - reverse_announcement_time
+    reverse_post_ack_announcement_duration = ntc_entry_time - reverse_acknowledgement_time - reverse_acknowledgement_duration
+    reverse_rbc_disconnect_delay = rbc_disconnect_time - ntc_entry_time
     aws_events = [e for e in events if e["type"] == "aws"]
     ato_events = [e for e in events if e["type"] == "engage_ato"]
     aws_state_events = []
@@ -1496,6 +1829,9 @@ def build_video(args: argparse.Namespace) -> None:
         "transition-ntc-to-l2",
         "l2-transition-announcement",
         "l2-transition-acknowledge",
+        "transition-l2-to-ntc",
+        "ntc-transition-announcement",
+        "ntc-transition-acknowledge",
         "needle",
         "speed",
         "aws-unlit",
@@ -1523,18 +1859,12 @@ def build_video(args: argparse.Namespace) -> None:
     for element_id in required_ids:
         find_by_id(root, element_id)
 
-    if initial_speed < 0 or target_speed <= initial_speed:
-        raise ValueError("Target speed must be greater than a non-negative initial speed.")
-    if acceleration <= 0:
-        raise ValueError("NTC acceleration must be greater than zero.")
     if deceleration <= 0:
         raise ValueError("Level 2 deceleration must be greater than zero.")
     if l2_acceleration <= 0:
         raise ValueError("Level 2 acceleration must be greater than zero.")
     if args.fps <= 0 or args.width <= 0:
         raise ValueError("--fps and --width must be greater than zero.")
-    if level2_start_time <= ntc_acceleration_duration:
-        raise ValueError("Level 2 entry must occur after the train reaches target speed.")
     if eoa_margin < 0:
         raise ValueError("level2.eoa_margin_m cannot be negative.")
     if min_departure_authority < 0:
@@ -1554,13 +1884,23 @@ def build_video(args: argparse.Namespace) -> None:
     height = int(round(width * view_values[3] / view_values[2]))
     height += height % 2
 
+    # Build both NTC sections before constructing Level 2 so its entry speed
+    # is the actual speed reached by the first event-driven NTC profile.
+    ntc_initial_segments = build_ntc_speed_segments(events, 0.0, level2_start_time)
+    # The return-to-NTC profile is rebuilt below, once the Level 2 simulation
+    # is available, so it can inherit the actual speed at ntc_entry.
+    ntc_return_segments = []
+    if not ntc_initial_segments or abs(ntc_initial_segments[0]["time"]) > 1e-9:
+        raise ValueError("The initial NTC section needs an ntc_speed_change event at time_seconds 0.")
+    l2_entry_speed = ntc_speed_at(ntc_initial_segments, level2_start_time, fallback=0.0)
+
     simulation = None
     planning_area = None
     speed_hook = None
     if movement_authorities:
         simulation = Level2Simulation(
             movement_authorities,
-            entry_speed_mph=target_speed,
+            entry_speed_mph=l2_entry_speed,
             acceleration_mps2=l2_acceleration,
             deceleration_mps2=deceleration,
             anticipate=anticipate,
@@ -1571,9 +1911,27 @@ def build_video(args: argparse.Namespace) -> None:
         planning_area = PlanningArea(root)
         speed_hook = SpeedHook(root)
     else:
-        level2_duration = target_speed * MPH_TO_MPS / deceleration
+        level2_duration = l2_entry_speed * MPH_TO_MPS / deceleration
 
-    total_duration = level2_start_time + level2_duration + hold_at_zero
+    # Carry the live Level 2 speed across the NTC entry boundary. An NTC speed
+    # change at ntc_entry must accelerate/decelerate from this speed, not 0 mph.
+    ntc_entry_l2_elapsed = max(0.0, ntc_entry_time - level2_start_time)
+    if simulation is None:
+        ntc_entry_speed_mph = max(
+            0.0,
+            l2_entry_speed - deceleration * ntc_entry_l2_elapsed / MPH_TO_MPS,
+        )
+    else:
+        _ntc_entry_position, ntc_entry_speed_mph, _ntc_entry_authority = simulation.state_at(
+            ntc_entry_l2_elapsed
+        )
+    ntc_return_segments = build_ntc_speed_segments(
+        events, ntc_entry_time, None, initial_speed_mph=ntc_entry_speed_mph
+    )
+
+    # Level 2 may be interrupted by the scheduled reverse transition.
+    total_duration = ntc_profile_end(ntc_return_segments, rbc_disconnect_time)
+    total_duration = max(total_duration, rbc_disconnect_time, reverse_announcement_time)
     frame_count = int(math.ceil(total_duration * args.fps)) + 1
 
     output_path = args.output.expanduser().resolve()
@@ -1600,6 +1958,17 @@ def build_video(args: argparse.Namespace) -> None:
     line_label.update("")            # blank unless a movement authority names the line
     aws_active = False
     aws_event_index = 0
+    aws_last_event_time = None
+    aws_last_event_action = None
+    audio_events: list[tuple[float, str]] = [
+        (acknowledge_time, "etcs"),
+        (reverse_acknowledgement_time, "etcs"),
+    ]
+    # A system message can independently request the ETCS notifier.
+    audio_events.extend(
+        (message.time, "etcs") for message in system_messages if message.alert
+    )
+    previous_l2_braking = False
     ato_active = False
     ato_event_index = 0
 
@@ -1607,14 +1976,13 @@ def build_video(args: argparse.Namespace) -> None:
     print(f"Profile: {profile_name}")
     print(f"SVG: {svg_path}")
     print(f"Output: {output_path}")
-    print(
-        f"NTC acceleration: {initial_speed:g} to {target_speed:g} mph "
-        f"at {acceleration:g} m/s² ({ntc_acceleration_duration:.2f}s)"
-    )
+    print("NTC speed changes:")
+    for segment in ntc_initial_segments + ntc_return_segments:
+        print(f"  {segment['time']:.3f}s: {segment['start_mph']:.1f} -> {segment['target_mph']:.1f} mph at {segment['acceleration']:+.2f} m/s²")
     print(f"Level 2 entry: {level2_start_time:.2f}s into simulation")
     if simulation is None:
         print(
-            f"Level 2 deceleration: {target_speed:g} to 0 mph "
+            f"Level 2 deceleration: {l2_entry_speed:g} to 0 mph "
             f"at {deceleration:g} m/s² ({level2_duration:.2f}s)"
         )
     else:
@@ -1629,11 +1997,14 @@ def build_video(args: argparse.Namespace) -> None:
             f">= {min_departure_authority:g} m of authority ahead"
         )
         for authority in movement_authorities:
-            speeds = ", ".join(f"{s:g} mph x {l:g} m" for l, s in authority.speed_profile)
+            if authority.duration_seconds is not None:
+                detail = f"{authority.duration_seconds:g} s at up to {authority.top_speed_mph:g} mph (time-based)"
+            else:
+                speeds = ", ".join(f"{s:g} mph x {l:g} m" for l, s in authority.speed_profile)
+                detail = f"{authority.length_m:g} m from {authority.starts_at}; {speeds}"
             print(
                 f"  {authority.ma_id}: issued at L2 +{authority.issue_time:g}s "
-                f"({level2_start_time + authority.issue_time:.2f}s), "
-                f"{authority.length_m:g} m from {authority.starts_at}; {speeds}"
+                f"({level2_start_time + authority.issue_time:.2f}s), {detail}"
                 + (f"; line {authority.line_name!r}" if authority.line_name else "")
             )
             if authority.station_name is not None:
@@ -1671,38 +2042,112 @@ def build_video(args: argparse.Namespace) -> None:
             elapsed = min(frame_index / args.fps, total_duration)
 
             while aws_event_index < len(aws_state_events) and aws_state_events[aws_event_index][0] <= elapsed + 1e-9:
-                aws_active = aws_state_events[aws_event_index][1]
+                aws_time, aws_active = aws_state_events[aws_event_index]
+                aws_last_event_time = aws_time
+                aws_last_event_action = "activate" if aws_active else "deactivate"
+                audio_events.append((aws_time, "aws_horn" if aws_active else "aws_chime"))
                 aws_event_index += 1
             set_aws_state(root, aws_active)
+            if aws_last_event_time is not None:
+                sound_duration = 0.4 if aws_last_event_action == "activate" else 1.25
+                if elapsed < aws_last_event_time + sound_duration - 1e-9:
+                    if aws_last_event_action == "activate":
+                        # Keep the unlit AWS indicator visible during the horn;
+                        # suppress only the lit sunflower until the tone ends.
+                        set_visible(root, "aws-unlit", True)
+                    hide_aws_lit(root)
 
             while ato_event_index < len(ato_events) and ato_events[ato_event_index]["time_seconds"] <= elapsed + 1e-9:
                 ato_active = True
                 ato_event_index += 1
 
             ato_motion = None
+            braking_now = False
             station_dwell_remaining = None
-            if elapsed < ntc_acceleration_duration:
-                speed_mph = initial_speed + (
-                    acceleration * elapsed / MPH_TO_MPS
-                )
-                speed_mph = min(target_speed, speed_mph)
-                transition_elapsed = None
-                phase = "NTC — accelerating"
+            if elapsed >= ntc_entry_time:
+                # Return to NTC and apply its independent event-driven speed profile.
                 configure_ntc_start(root)
-
+                set_visible(root, "rbc-connection", elapsed < rbc_disconnect_time)
+                speed_mph = ntc_speed_at(
+                    ntc_return_segments, elapsed, fallback=ntc_entry_speed_mph
+                )
+                phase = "NTC — event-driven speed profile"
+                ato_active = False
+            elif elapsed >= reverse_announcement_time:
+                reverse_elapsed = elapsed - reverse_announcement_time
+                phase = apply_l2_to_ntc_transition(
+                    root,
+                    reverse_elapsed,
+                    reverse_announcement_duration,
+                    reverse_acknowledgement_duration,
+                    reverse_flash_interval,
+                    reverse_post_ack_announcement_duration,
+                    reverse_rbc_disconnect_delay,
+                )
+                # The transition announcement does not stop the train. Keep
+                # evaluating the active Level 2 simulation until ntc_entry,
+                # when the NTC-only DMI elements become visible.
+                if elapsed >= level2_start_time:
+                    level2_elapsed = elapsed - level2_start_time
+                    if simulation is None:
+                        speed_mph = max(
+                            0.0,
+                            l2_entry_speed - (
+                                deceleration * level2_elapsed / MPH_TO_MPS
+                            ),
+                        )
+                        if speed_mph > 0.0:
+                            ato_motion = "braking"
+                            braking_now = True
+                    else:
+                        position, speed_mph, authority = simulation.state_at(
+                            level2_elapsed
+                        )
+                        ato_motion = simulation.motion_state_at(level2_elapsed)
+                        braking_now = ato_motion == "braking"
+                        for dwell_start, dwell_end, _station_name in simulation.station_dwells:
+                            if dwell_start - 1e-9 <= level2_elapsed < dwell_end - 1e-9:
+                                station_dwell_remaining = max(
+                                    0.0, dwell_end - level2_elapsed
+                                )
+                                break
+                        permitted_mph = (
+                            permitted_speed_mps(authority, position, level2_elapsed) / MPH_TO_MPS
+                        )
+                        planning_area.update(authority, position)
+                        line_label.update(line_name_at(authority, position))
+                        braking_curve_mph, braking_target_mph = (
+                            simulation.braking_indication(
+                                authority, position, speed_mph, level2_elapsed
+                            )
+                        )
+                        station_braking_mph = simulation.station_braking_curve_mph(
+                            authority, position
+                        )
+                        speed_hook.update(
+                            permitted_mph,
+                            braking_curve_mph,
+                            braking_target_mph,
+                            station_braking_mph,
+                        )
+                else:
+                    # Defensive fallback for a profile that announces before
+                    # Level 2 has actually been entered: retain NTC motion.
+                    speed_mph = ntc_speed_at(
+                        ntc_initial_segments, elapsed, fallback=0.0
+                    )
+                # ATO cuts out as soon as the reverse transition is announced.
+                ato_active = False
             elif elapsed < announcement_time:
-                # The train has reached target speed but the transition event
-                # has not yet been scheduled to occur.
-                speed_mph = target_speed
-                transition_elapsed = None
-                phase = "NTC — at target speed"
+                speed_mph = ntc_speed_at(ntc_initial_segments, elapsed, fallback=0.0)
+                phase = "NTC — event-driven speed profile"
                 configure_ntc_start(root)
 
             else:
                 transition_elapsed = elapsed - announcement_time
 
                 if elapsed < level2_start_time:
-                    speed_mph = target_speed
+                    speed_mph = ntc_speed_at(ntc_initial_segments, elapsed, fallback=0.0)
                     if transition_elapsed < 0.000001:
                         phase = "NTC — at target speed"
                     else:
@@ -1730,7 +2175,7 @@ def build_video(args: argparse.Namespace) -> None:
                         # No movement authorities: constant-rate braking to a stop.
                         speed_mph = max(
                             0.0,
-                            target_speed - (
+                            l2_entry_speed - (
                                 deceleration * level2_elapsed / MPH_TO_MPS
                             ),
                         )
@@ -1738,11 +2183,13 @@ def build_video(args: argparse.Namespace) -> None:
                             phase = "L2 — stopped"
                         else:
                             ato_motion = "braking"
+                            braking_now = True
                     else:
                         position, speed_mph, authority = simulation.state_at(
                             level2_elapsed
                         )
                         ato_motion = simulation.motion_state_at(level2_elapsed)
+                        braking_now = ato_motion == "braking"
                         for dwell_start, dwell_end, _station_name in simulation.station_dwells:
                             if dwell_start - 1e-9 <= level2_elapsed < dwell_end - 1e-9:
                                 station_dwell_remaining = max(
@@ -1750,13 +2197,13 @@ def build_video(args: argparse.Namespace) -> None:
                                 )
                                 break
                         permitted_mph = (
-                            permitted_speed_mps(authority, position) / MPH_TO_MPS
+                            permitted_speed_mps(authority, position, level2_elapsed) / MPH_TO_MPS
                         )
                         planning_area.update(authority, position)
                         line_label.update(line_name_at(authority, position))
                         braking_curve_mph, braking_target_mph = (
                             simulation.braking_indication(
-                                authority, position, speed_mph
+                                authority, position, speed_mph, level2_elapsed
                             )
                         )
                         station_braking_mph = simulation.station_braking_curve_mph(
@@ -1777,6 +2224,17 @@ def build_video(args: argparse.Namespace) -> None:
                                 f"L2 — {authority.ma_id}, {position:.0f} m, "
                                 f"permitted {permitted_mph:.0f} mph"
                             )
+
+            # ETCS notifier for braking is restricted to Level 2 and fires
+            # only on the transition into a braking phase, not every frame.
+            l2_braking = (
+                elapsed >= level2_start_time
+                and elapsed < ntc_entry_time
+                and braking_now
+            )
+            if l2_braking and not previous_l2_braking:
+                audio_events.append((elapsed, "etcs"))
+            previous_l2_braking = l2_braking
 
             # ATO is automatically disengaged while the train is dwelling at
             # a station. Its pre-dwell state is retained in ato_active, so it
@@ -1820,6 +2278,12 @@ def build_video(args: argparse.Namespace) -> None:
         ]
         print("Encoding MP4 with FFmpeg...")
         subprocess.run(ffmpeg_command, check=True)
+        etcs_audio_path = args.etcs_audio.expanduser().resolve()
+        with tempfile.TemporaryDirectory(prefix="class700_audio_") as audio_temp:
+            mux_simulation_audio(
+                ffmpeg, output_path, etcs_audio_path, audio_events,
+                Path(audio_temp),
+            )
         print(f"Finished: {output_path}")
 
     finally:
@@ -1852,6 +2316,8 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--fps", type=int, default=30,
                         help="Video frame rate (default: 30).")
+    parser.add_argument("--etcs-audio", type=Path, default=Path("etcs-info.mp3"),
+                        help="ETCS notifier MP3 (default: etcs-info.mp3).")
     parser.add_argument("--width", type=int, default=1280,
                         help="Output width; height follows SVG aspect ratio.")
     parser.add_argument("--frames-dir", type=Path, default=None,

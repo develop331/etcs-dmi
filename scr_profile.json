@@ -1,0 +1,134 @@
+{
+    "profile_name": "Metro FQ-WL",
+    "units": {
+        "time": "seconds from simulation start",
+        "speed": "mph",
+        "distance": "m",
+        "acceleration": "m/s^2",
+        "gradient": "displayed value; positive = uphill"
+    },
+    "train": {
+        "initial_speed_mph": 0.0
+    },
+    "level2": {
+        "deceleration_mps2": 0.7,
+        "acceleration_mps2": 0.7,
+        "anticipate_speed_restrictions": true,
+        "hold_at_zero_seconds": 2.0
+    },
+    "events": [
+        {
+            "time_seconds": 0.0,
+            "type": "ntc_speed_change",
+            "target_speed_mph": 0.0,
+            "acceleration_mps2": 0
+        },
+        {
+            "time_seconds": 3.0,
+            "type": "ntc_speed_change",
+            "target_speed_mph": 45.0,
+            "acceleration_mps2": 1.6667
+        },
+        {
+            "time_seconds": 22.0,
+            "type": "aws",
+            "action": "activate"
+        },
+        {
+            "time_seconds": 41.0,
+            "type": "aws",
+            "action": "activate"
+        },
+        {
+            "time_seconds": 42.0,
+            "type": "ntc_speed_change",
+            "target_speed_mph": 30.0,
+            "acceleration_mps2": -1
+        },
+        {
+            "time_seconds": 53.0,
+            "type": "aws",
+            "action": "deactivate"
+        },
+        {
+            "time_seconds": 57.0,
+            "type": "ntc_speed_change",
+            "target_speed_mph": 0.0,
+            "acceleration_mps2": -0.4625
+        },
+        {
+            "time_seconds": 73.0,
+            "type": "transition_announcement"
+        },
+        {
+            "time_seconds": 87.0,
+            "type": "transition_acknowledgement",
+            "duration_seconds": 2.0,
+            "flash_interval_seconds": 0.3
+        },
+        {
+            "time_seconds": 114.0,
+            "type": "ntc_speed_change",
+            "target_speed_mph": 60,
+            "acceleration_mps2": 1.0345
+        },
+        {
+            "time_seconds": 117.0,
+            "type": "level2_entry"
+        },
+        {
+            "time_seconds": 117.0,
+            "type": "movement_authority",
+            "comment": "01.57 to 02.22 0-50mph",
+            "authority": {
+                "id": "MA1",
+                "length_m": 500,
+                "starts_at": "train",
+                "line_name": "UM",
+                "speed_profile": [
+                    {
+                        "length_m": 180,
+                        "speed_mph": 60
+                    },
+                    {
+                        "length_m": 320,
+                        "speed_mph": 50
+                    }
+                ],
+                "gradient_profile": [
+                    {
+                        "length_m": 280,
+                        "gradient": -9
+                    },
+                    {
+                        "length_m": 220,
+                        "gradient": -1
+                    }
+                ]
+            }
+        },
+        {
+            "time_seconds": 300,
+            "type": "ntc_transition_announcement"
+        },
+        {
+            "time_seconds": 301,
+            "type": "ntc_transition_acknowledgement",
+            "duration_seconds": 2.0,
+            "flash_interval_seconds": 0.3
+        },
+        {
+            "time_seconds": 306,
+            "type": "ntc_entry"
+        },
+        {
+            "time_seconds": 307,
+            "type": "ntc_speed_change",
+            "target_speed_mph": 30.0
+        },
+        {
+            "time_seconds": 308,
+            "type": "rbc_disconnect"
+        }
+    ]
+}
