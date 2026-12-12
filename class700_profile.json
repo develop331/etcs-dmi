@@ -118,6 +118,66 @@
           }
         ]
       }
+    },
+    {
+      "time_seconds": 125.0,
+      "type": "system_message",
+      "message": "Stopped at Big Station"
+    },
+    {
+      "time_seconds": 220.0,
+      "type": "movement_authority",
+      "authority": {
+        "id": "MA4",
+        "starts_at": "previous_ma_end",
+        "length_m": 1000,
+        "speed_profile": [
+          {
+            "length_m": 1000,
+            "speed_mph": 60
+          }
+        ],
+        "gradient_profile": [
+          {
+            "length_m": 200,
+            "gradient": 0
+          },
+          {
+            "length_m": 600,
+            "gradient": -2
+          },
+          {
+            "length_m": 200,
+            "gradient": 1
+          }
+        ],
+        "station": {
+          "name": "Small Station",
+          "offset_from_end_m": 20,
+          "dwell_time_seconds": 10
+        }
+      }
+    },
+    {
+      "time_seconds": 297,
+      "type":"movement_authority",
+      "authority": {
+        "id": "MA5",
+        "starts_at": "previous_ma_end",
+        "length_m": 500,
+        "speed_profile": [
+          {
+            "length_m": 500,
+            "speed_mph": 40
+          }
+        ],
+        "gradient_profile": [
+          {
+            "length_m": 500,
+            "gradient": -1
+          }
+        ]
+      }
     }
   ]
 }

@@ -6,8 +6,17 @@ the complete simulation, not from Level 2 entry.
 
 Supported event types: ``aws`` (activate/deactivate),
 ``transition_announcement``, ``transition_acknowledgement``, ``level2_entry``,
-``engage_ato`` and ``movement_authority``. Movement-authority event data is
-held in its ``authority`` object.
+``engage_ato``, ``movement_authority`` and ``system_message``. Movement-authority
+event data is held in its ``authority`` object.
+
+A ``system_message`` event looks like::
+
+    {"time_seconds": 29.2, "type": "system_message",
+     "message": "Entered Level 2",          # required; long text wraps onto extra lines
+     "duration_seconds": 10}                # optional; omitted = stays until scrolled off
+
+The time shown beside the message is the event time, i.e. the time since the
+start of the simulation, formatted MM:SS (H:MM:SS from one hour).
 """
 from __future__ import annotations
 
@@ -86,6 +95,23 @@ ARC_END_POINT_AT_55 = (952.88, 0.349)       # end of the arc as drawn (55 mph)
 HOOK_TRANSLATE = (-1.0, 0.0)                # translate on the hook's own group
 ARTWORK_SPEED_MPH = 55.0                    # speed the artwork is drawn for
 
+# System message area (bottom left), measured from DMI_1.svg.  The message text
+# is Arial Bold; the table gives its advance widths (1000 units = 1 em) for the
+# printable ASCII characters 32..126, used to wrap long messages.
+MESSAGE_LINE_PITCH = 87.0        # vertical distance between message lines
+MESSAGE_MAX_LINES = 5            # lines that fit between the scroll arrows
+MESSAGE_TEXT_X = 438.6           # left edge of the message text
+MESSAGE_TEXT_RIGHT = 1456.0      # keep text clear of the scroll arrows (x = 1496)
+MESSAGE_FONT_SIZE = 70.8
+ARIAL_BOLD_WIDTHS = (
+    278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278,
+    556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 333, 333, 584, 584, 584, 611,
+    975, 722, 722, 722, 722, 667, 611, 778, 722, 278, 556, 722, 611, 833, 722, 778,
+    667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 333, 278, 333, 584, 556,
+    333, 556, 611, 556, 611, 556, 333, 611, 611, 278, 278, 556, 278, 889, 611, 611,
+    611, 611, 389, 556, 333, 611, 556, 778, 556, 556, 500, 389, 280, 389, 584,
+)
+
 
 # --------------------------------------------------------------------------
 # SVG helpers
@@ -120,6 +146,30 @@ def set_ato_state(root: ET.Element, active: bool, motion: str | None = None) -> 
     set_visible(root, "ato", active)
     set_visible(root, "motoring", active and motion == "motoring")
     set_visible(root, "braking", active and motion == "braking")
+
+
+def set_platform_countdown(root: ET.Element, seconds_remaining: float) -> None:
+    """Update the numeric countdown in the FASDO platform indicator."""
+    group = find_by_id(root, "platform_countdown")
+    text_elements = [
+        element for element in group.iter()
+        if element.tag.rsplit("}", 1)[-1] == "text"
+    ]
+    if not text_elements:
+        raise RuntimeError(
+            "The SVG group 'platform_countdown' contains no text element."
+        )
+    text_element = text_elements[0]
+    for child in list(text_element):
+        text_element.remove(child)
+    text_element.text = str(max(0, int(math.ceil(seconds_remaining - 1e-9))))
+
+
+def set_fasdo_state(root: ET.Element, visible: bool, seconds_remaining: float = 0.0) -> None:
+    """Show FASDO during a station dwell and update its countdown."""
+    set_visible(root, "fasdo", visible)
+    if visible:
+        set_platform_countdown(root, seconds_remaining)
 
 
 def set_speed_text(root: ET.Element, speed_mph: float) -> None:
@@ -335,7 +385,7 @@ def parse_timeline(config: dict, level2_start_time: float) -> tuple[list[dict], 
         previous_time = event_time
         events.append(dict(item, time_seconds=event_time))
 
-    allowed = {"aws", "transition_announcement", "transition_acknowledgement", "level2_entry", "engage_ato", "movement_authority"}
+    allowed = {"aws", "transition_announcement", "transition_acknowledgement", "level2_entry", "engage_ato", "movement_authority", "system_message"}
     for index, event in enumerate(events, start=1):
         if event["type"] not in allowed:
             raise ValueError(f"events[{index}]: unsupported event type {event['type']!r}.")
@@ -536,6 +586,7 @@ class Level2Simulation:
         self._issue_times: list[float] = []
         self._authorities: list[ActiveAuthority] = []
         self.duration = 0.0
+        self.station_dwells: list[tuple[float, float, str]] = []
         self._run(entry_speed_mph * MPH_TO_MPS)
 
     def _base_ceiling(self, authority: ActiveAuthority | None, position: float) -> float:
@@ -713,16 +764,25 @@ class Level2Simulation:
             if authority is not None:
                 reached_station = next(
                     (
-                        (station_position, dwell_seconds)
-                        for station_position, _station_name, dwell_seconds
+                        (station_position, station_name, dwell_seconds)
+                        for station_position, station_name, dwell_seconds
                         in authority.stations
                         if previous_position < station_position <= position + 1e-9
                     ),
                     None,
                 )
                 if reached_station is not None:
-                    position, dwell_remaining = reached_station
+                    station_position, station_name, dwell_seconds = reached_station
+                    position = station_position
+                    dwell_remaining = dwell_seconds
                     speed = 0.0
+                    if dwell_seconds > 0:
+                        dwell_start = (step + 1) * dt
+                        self.station_dwells.append((
+                            dwell_start,
+                            dwell_start + dwell_seconds,
+                            station_name,
+                        ))
 
             if authority is not None and position >= authority.end_of_authority:
                 position = authority.end_of_authority
@@ -828,8 +888,6 @@ class PlanningArea:
 
         # Gradient column.
         for segment in authority.gradient:
-            if segment.value == 0:
-                continue
             near = max(segment.start - train_position, 0.0)
             far = segment.end - train_position
             if far <= 0 or near >= PA_MAX_DISTANCE_M:
@@ -866,7 +924,7 @@ class PlanningArea:
         height = y_bottom - y_top
         if height <= 0:
             return
-        fill = GRADIENT_UP_FILL if gradient > 0 else GRADIENT_DOWN_FILL
+        fill = GRADIENT_UP_FILL if gradient >= 0 else GRADIENT_DOWN_FILL
         _svg_element(self.overlay_group, "rect", {
             "x": f"{PA_GRADIENT_X:.3f}",
             "y": f"{y_top:.3f}",
@@ -875,7 +933,7 @@ class PlanningArea:
             "style": f"fill:{fill};stroke:{GRADIENT_STROKE};stroke-width:4.89px;",
         })
 
-        sign = "+" if gradient > 0 else "-"
+        sign = "+" if gradient >= 0 else "-"
         value = f"{abs(gradient):g}"
         centre_x = PA_GRADIENT_X + PA_GRADIENT_WIDTH / 2.0
         if height >= 160:
@@ -1021,6 +1079,141 @@ class SpeedHook:
 
 
 # --------------------------------------------------------------------------
+# System messages
+# --------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class SystemMessage:
+    """A message sent to the driver at a given time since the simulation start."""
+    time: float
+    text: str
+    lines: tuple                      # text wrapped to the width of the message area
+    end_time: float | None            # None = stays until scrolled off
+
+
+def message_text_width(text: str) -> float:
+    """Approximate rendered width of text in the message font."""
+    total = 0
+    for character in text:
+        code = ord(character)
+        total += ARIAL_BOLD_WIDTHS[code - 32] if 32 <= code <= 126 else 556
+    return total * MESSAGE_FONT_SIZE / 1000.0
+
+
+def wrap_message(text: str, max_width: float, where: str) -> list[str]:
+    """Break a message into lines that fit the message area."""
+    lines: list[str] = []
+    current = ""
+    for word in text.split():
+        if message_text_width(word) > max_width:
+            raise ValueError(f"{where}: the word {word!r} is too long for the message area.")
+        candidate = word if not current else f"{current} {word}"
+        if message_text_width(candidate) <= max_width:
+            current = candidate
+        else:
+            lines.append(current)
+            current = word
+    lines.append(current)
+    return lines
+
+
+def format_message_time(seconds: float) -> str:
+    """Time since simulation start as MM:SS (H:MM:SS from one hour)."""
+    total = int(math.floor(seconds + 1e-9))
+    hours, remainder = divmod(total, 3600)
+    minutes, secs = divmod(remainder, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes:02d}:{secs:02d}"
+
+
+def parse_system_messages(events: list[dict]) -> list[SystemMessage]:
+    """Extract and validate the system_message events."""
+    messages = []
+    for index, event in enumerate(events, start=1):
+        if event["type"] != "system_message":
+            continue
+        where = f"events[{index}] (system_message)"
+        text = event.get("message")
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError(f"{where}: 'message' must be a non-empty string.")
+        text = " ".join(text.split())
+        lines = wrap_message(text, MESSAGE_TEXT_RIGHT - MESSAGE_TEXT_X, where)
+        end_time = None
+        if event.get("duration_seconds") is not None:
+            duration = _number(event["duration_seconds"], f"{where}: duration_seconds")
+            if duration <= 0:
+                raise ValueError(f"{where}: duration_seconds must be greater than zero.")
+            end_time = event["time_seconds"] + duration
+        messages.append(SystemMessage(event["time_seconds"], text, tuple(lines), end_time))
+    return messages
+
+
+def _set_text(group: ET.Element, content: str) -> None:
+    """Replace the text in the first text element of a group."""
+    text_element = next(
+        element for element in group.iter()
+        if element.tag.rsplit("}", 1)[-1] == "text"
+    )
+    for child in list(text_element):
+        text_element.remove(child)
+    text_element.text = content
+
+
+class SystemMessages:
+    """Shows system_message events in the message area.
+
+    Oldest messages are at the top and the newest at the bottom.  When more
+    lines are current than fit, the oldest lines scroll off the top.
+    """
+
+    def __init__(self, root: ET.Element, messages: list[SystemMessage]) -> None:
+        self.messages = messages
+        area = find_by_id(root, "system_messages")
+
+        self._template = deepcopy(find_by_id(root, "example_message"))
+        children = list(self._template)
+        self._time_index = next(i for i, c in enumerate(children) if c.get("id") == "time")
+        self._content_index = next(i for i, c in enumerate(children) if c.get("id") == "content")
+        for element in self._template.iter():
+            element.attrib.pop("id", None)
+        # The artwork's placeholder message is never shown.
+        set_visible(root, "example_message", False)
+
+        self._lines_group = _svg_element(area, "g", {"id": "system-message-lines"})
+        self._shown = None
+
+    def _current_lines(self, elapsed: float) -> tuple:
+        lines = []
+        for message in self.messages:
+            if message.time > elapsed + 1e-9:
+                break
+            if message.end_time is not None and elapsed >= message.end_time - 1e-9:
+                continue
+            stamp = format_message_time(message.time)
+            for position, text in enumerate(message.lines):
+                lines.append((stamp if position == 0 else None, text))
+        return tuple(lines[-MESSAGE_MAX_LINES:])
+
+    def update(self, elapsed: float) -> None:
+        lines = self._current_lines(elapsed)
+        if lines == self._shown:
+            return
+        self._shown = lines
+        _empty(self._lines_group)
+        for row, (stamp, text) in enumerate(lines):
+            line = deepcopy(self._template)
+            line.set("transform", f"matrix(1,0,0,1,0,{row * MESSAGE_LINE_PITCH:.3f})")
+            parts = list(line)
+            _set_text(parts[self._content_index], text)
+            if stamp is None:
+                line.remove(parts[self._time_index])
+            else:
+                _set_text(parts[self._time_index], stamp)
+            self._lines_group.append(line)
+
+
+# --------------------------------------------------------------------------
 # Profile loading and rendering
 # --------------------------------------------------------------------------
 
@@ -1143,6 +1336,12 @@ def build_video(args: argparse.Namespace) -> None:
         "ato",
         "motoring",
         "braking",
+        "fasdo",
+        "platform_countdown",
+        "system_messages",
+        "example_message",
+        "time",
+        "content",
     ]
     if movement_authorities:
         required_ids += [
@@ -1219,6 +1418,9 @@ def build_video(args: argparse.Namespace) -> None:
     configure_ntc_start(root)
     set_aws_state(root, False)
     set_ato_state(root, False)
+    set_fasdo_state(root, False)
+    system_messages = parse_system_messages(events)
+    message_display = SystemMessages(root, system_messages)
     aws_active = False
     aws_event_index = 0
     ato_active = False
@@ -1263,7 +1465,8 @@ def build_video(args: argparse.Namespace) -> None:
         )
     print(f"Timeline: {len(events)} events")
     for event in events:
-        print(f"  {event['time_seconds']:8.3f}s  {event['type']}")
+        detail = f": {event['message']!r}" if event["type"] == "system_message" else ""
+        print(f"  {event['time_seconds']:8.3f}s  {event['type']}{detail}")
     print(f"Rendering {frame_count} frames at {args.fps} fps ({width}x{height})...")
 
     try:
@@ -1280,6 +1483,7 @@ def build_video(args: argparse.Namespace) -> None:
                 ato_event_index += 1
 
             ato_motion = None
+            station_dwell_remaining = None
             if elapsed < ntc_acceleration_duration:
                 speed_mph = initial_speed + (
                     acceleration * elapsed / MPH_TO_MPS
@@ -1342,6 +1546,12 @@ def build_video(args: argparse.Namespace) -> None:
                             level2_elapsed
                         )
                         ato_motion = simulation.motion_state_at(level2_elapsed)
+                        for dwell_start, dwell_end, _station_name in simulation.station_dwells:
+                            if dwell_start - 1e-9 <= level2_elapsed < dwell_end - 1e-9:
+                                station_dwell_remaining = max(
+                                    0.0, dwell_end - level2_elapsed
+                                )
+                                break
                         permitted_mph = (
                             permitted_speed_mps(authority, position) / MPH_TO_MPS
                         )
@@ -1371,7 +1581,21 @@ def build_video(args: argparse.Namespace) -> None:
                                 f"permitted {permitted_mph:.0f} mph"
                             )
 
-            set_ato_state(root, ato_active, ato_motion)
+            # ATO is automatically disengaged while the train is dwelling at
+            # a station. Its pre-dwell state is retained in ato_active, so it
+            # is restored when the dwell timer expires.
+            in_station_dwell = station_dwell_remaining is not None
+            set_ato_state(
+                root,
+                ato_active and not in_station_dwell,
+                None if in_station_dwell else ato_motion,
+            )
+            set_fasdo_state(
+                root,
+                in_station_dwell,
+                station_dwell_remaining or 0.0,
+            )
+            message_display.update(elapsed)
             set_speed_text(root, speed_mph)
             set_needle(root, speed_mph)
 
