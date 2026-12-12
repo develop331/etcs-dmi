@@ -49,6 +49,7 @@
       "authority": {
         "id": "MA1",
         "starts_at": "train",
+        "line_name": "UM",
         "length_m": 500,
         "speed_profile": [
           {

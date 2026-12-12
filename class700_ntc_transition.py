@@ -17,6 +17,20 @@ A ``system_message`` event looks like::
 
 The time shown beside the message is the event time, i.e. the time since the
 start of the simulation, formatted MM:SS (H:MM:SS from one hour).
+
+A movement authority may carry an optional ``"line_name"`` (inside its
+``authority`` object).  The name is shown in the line name label while the train
+is on the stretch of track that authority covers; with no ``line_name`` the label
+is left blank.  Names that would run off the right of the screen are rejected.
+
+Defensive driving in Level 2 (both optional ``level2`` settings, shown with
+their defaults)::
+
+    "eoa_margin_m": 20,                      # stop this far short of the end of
+                                             # authority, unless at a station
+    "station_departure_min_authority_m": 50  # a train that has stopped at a station
+                                             # waits until at least this much
+                                             # authority is ahead of it
 """
 from __future__ import annotations
 
@@ -103,6 +117,18 @@ MESSAGE_MAX_LINES = 5            # lines that fit between the scroll arrows
 MESSAGE_TEXT_X = 438.6           # left edge of the message text
 MESSAGE_TEXT_RIGHT = 1456.0      # keep text clear of the scroll arrows (x = 1496)
 MESSAGE_FONT_SIZE = 70.8
+# Line name label (bottom right of the L2 display): Arial Regular, left aligned.
+LINE_NAME_X = 2262.496            # text start (artwork x 2249.496 + group offset 13)
+LINE_NAME_FONT_SIZE = 54.167
+LINE_NAME_MAX_WIDTH = 2992.0 - LINE_NAME_X - 40.0   # keep clear of the screen edge
+ARIAL_REGULAR_WIDTHS = (
+    278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278,
+    556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556,
+    1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778,
+    667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556,
+    333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556,
+    556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
+)
 ARIAL_BOLD_WIDTHS = (
     278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278,
     556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 333, 333, 584, 584, 584, 611,
@@ -299,6 +325,7 @@ class MovementAuthority:
     station_name: str | None
     station_offset_from_end_m: float | None
     station_dwell_time_seconds: float | None
+    line_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -317,6 +344,7 @@ class ActiveAuthority:
     gradient: tuple                   # tuple[Segment, ...], value = gradient
     end_of_authority: float
     stations: tuple                   # ((absolute_position_m, name, dwell_seconds), ...)
+    lines: tuple = ()                 # ((start_m, end_m, line name or None), ...)
 
 
 def _number(value, what: str) -> float:
@@ -439,6 +467,33 @@ def parse_timeline(config: dict, level2_start_time: float) -> tuple[list[dict], 
     }
 
 
+def line_name_text_width(text: str) -> float:
+    """Approximate rendered width of text in the line name label font."""
+    total = 0
+    for character in text:
+        code = ord(character)
+        total += ARIAL_REGULAR_WIDTHS[code - 32] if 32 <= code <= 126 else 556
+    return total * LINE_NAME_FONT_SIZE / 1000.0
+
+
+def _parse_line_name(value, label: str) -> str | None:
+    """Validate an optional line name; empty or missing means blank."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{label}: line_name must be text, got {value!r}.")
+    name = " ".join(value.split())
+    if not name:
+        return None
+    if line_name_text_width(name) > LINE_NAME_MAX_WIDTH:
+        raise ValueError(
+            f"{label}: line_name {name!r} is too long for the label "
+            f"(it must fit in about {int(LINE_NAME_MAX_WIDTH)} drawing units, "
+            f"roughly 25 characters)."
+        )
+    return name
+
+
 def parse_movement_authorities_legacy(level2: dict) -> list[MovementAuthority]:
     """Parse the internal MA representation used by the physics engine."""
     raw = level2.get("movement_authorities", [])
@@ -488,12 +543,13 @@ def parse_movement_authorities_legacy(level2: dict) -> list[MovementAuthority]:
             station_dwell_time_seconds = _number(station.get("dwell_time_seconds", 10.0), f"{label}: station.dwell_time_seconds")
             if station_dwell_time_seconds < 0:
                 raise ValueError(f"{label}: station dwell cannot be negative.")
+        line_name = _parse_line_name(item.get("line_name"), label)
         for field_name, profile in (("speed_profile", speed_profile), ("gradient_profile", gradient_profile)):
             if profile:
                 total = sum(length for length, _ in profile)
                 if abs(total - length_m) > 1e-6 * max(1.0, length_m):
                     raise ValueError(f"{label}: {field_name} totals {total:g} m, expected {length_m:g} m.")
-        authorities.append(MovementAuthority(ma_id, issue_time, starts_at, length_m, speed_profile, gradient_profile, station_name, station_offset_from_end_m, station_dwell_time_seconds))
+        authorities.append(MovementAuthority(ma_id, issue_time, starts_at, length_m, speed_profile, gradient_profile, station_name, station_offset_from_end_m, station_dwell_time_seconds, line_name))
     return authorities
 
 
@@ -518,14 +574,17 @@ def issue_authority(
         stations = [
             station for station in previous.stations if station[0] > train_position
         ]
+        lines = [line for line in previous.lines if line[1] > train_position]
     else:
         start = train_position
         speed = []
         gradient = []
         stations = []
+        lines = []
 
     _append_segments(speed, start, authority.speed_profile)
     _append_segments(gradient, start, authority.gradient_profile)
+    lines.append((start, start + authority.length_m, authority.line_name))
     if authority.station_name is not None:
         station_position = (
             start + authority.length_m - authority.station_offset_from_end_m
@@ -541,6 +600,7 @@ def issue_authority(
         gradient=tuple(gradient),
         end_of_authority=start + authority.length_m,
         stations=tuple(stations),
+        lines=tuple(lines),
     )
 
 
@@ -552,6 +612,20 @@ def permitted_speed_mps(authority: ActiveAuthority | None, position: float) -> f
         if segment.start - 1e-9 <= position < segment.end:
             return segment.value * MPH_TO_MPS
     return 0.0
+
+
+def line_name_at(authority: ActiveAuthority | None, position: float) -> str:
+    """Line name for the stretch of track the train is on ("" = blank)."""
+    if authority is None or not authority.lines:
+        return ""
+    for start, end, name in authority.lines:
+        if start - 1e-9 <= position < end:
+            return name or ""
+    # Standing exactly at the end of the last stretch still belongs to it.
+    start, end, name = authority.lines[-1]
+    if end - 1e-9 <= position <= end + 1e-6:
+        return name or ""
+    return ""
 
 
 # --------------------------------------------------------------------------
@@ -575,11 +649,15 @@ class Level2Simulation:
         acceleration_mps2: float,
         deceleration_mps2: float,
         anticipate: bool,
+        eoa_margin_m: float = 20.0,
+        min_departure_authority_m: float = 50.0,
     ) -> None:
         self.authorities = authorities
         self.acceleration = acceleration_mps2
         self.deceleration = deceleration_mps2
         self.anticipate = anticipate
+        self.eoa_margin = eoa_margin_m
+        self.min_departure_authority = min_departure_authority_m
 
         self.positions: list[float] = []
         self.speeds: list[float] = []          # m/s
@@ -587,14 +665,30 @@ class Level2Simulation:
         self._authorities: list[ActiveAuthority] = []
         self.duration = 0.0
         self.station_dwells: list[tuple[float, float, str]] = []
+        # (start, end, station name): time spent waiting at a station after the
+        # dwell because too little authority was ahead.  Seconds after L2 entry.
+        self.departure_holds: list[tuple[float, float, str]] = []
         self._run(entry_speed_mph * MPH_TO_MPS)
+
+    def _stop_position(self, authority: ActiveAuthority) -> float:
+        """Where the train must come to a stop for the end of authority.
+
+        This is ``eoa_margin`` short of the end of authority.  A station inside
+        that margin is a legitimate stopping point, so the train may go as far
+        as the last such station.
+        """
+        stop = authority.end_of_authority - self.eoa_margin
+        for station_position, _station_name, _dwell_seconds in authority.stations:
+            if station_position > stop:
+                stop = station_position
+        return stop
 
     def _base_ceiling(self, authority: ActiveAuthority | None, position: float) -> float:
         """Permissible-speed ceiling, including EoA and future speed restrictions."""
         if authority is None:
             return 0.0
         ceiling = permitted_speed_mps(authority, position)
-        distance_to_end = max(authority.end_of_authority - position, 0.0)
+        distance_to_end = max(self._stop_position(authority) - position, 0.0)
         ceiling = min(ceiling, math.sqrt(2.0 * self.deceleration * distance_to_end))
         if self.anticipate:
             for segment in authority.speed:
@@ -646,7 +740,7 @@ class Level2Simulation:
         best_target = current_limit
 
         # The end of the movement authority is a zero-speed target.
-        distance_to_end = max(authority.end_of_authority - position, 0.0)
+        distance_to_end = max(self._stop_position(authority) - position, 0.0)
         end_curve = math.sqrt(2.0 * self.deceleration * distance_to_end)
         if end_curve < best_curve:
             best_curve = end_curve
@@ -673,6 +767,25 @@ class Level2Simulation:
             return current_limit / MPH_TO_MPS
         return best_target / MPH_TO_MPS
 
+    def braking_indication(
+        self,
+        authority: ActiveAuthority | None,
+        position: float,
+        speed_mph: float,
+    ) -> tuple[float | None, float | None]:
+        """Return (braking curve, target) in mph for the yellow arc section.
+
+        A braking curve is only worth showing when braking is actually needed,
+        i.e. the train is travelling faster than the target speed.  A train
+        that is standing, or already slower than the target (for example just
+        after a station stop with a lower limit ahead), is not required to
+        brake, so (None, None) is returned and no yellow section is drawn.
+        """
+        target = self.braking_target_mph(authority, position)
+        if speed_mph <= target + 1e-3:
+            return None, None
+        return self.braking_curve_speed_mph(authority, position), target
+
     def station_braking_curve_mph(
         self, authority: ActiveAuthority | None, position: float
     ) -> float | None:
@@ -697,7 +810,7 @@ class Level2Simulation:
         distance = min(upcoming_distances)
         station_curve_mps = math.sqrt(2.0 * self.deceleration * distance)
         existing_ceiling_mps = self._base_ceiling(authority, position)
-        if station_curve_mps >= existing_ceiling_mps - 1e-9:
+        if station_curve_mps > existing_ceiling_mps + 1e-9:
             return None
         return station_curve_mps / MPH_TO_MPS
 
@@ -709,6 +822,9 @@ class Level2Simulation:
         next_index = 0
         step = 0
         dwell_remaining = 0.0
+        # Set when the train stops at a station; cleared once it is allowed to leave.
+        held_station: tuple[float, str] | None = None
+        hold_started: float | None = None
 
         self.positions.append(position)
         self.speeds.append(speed)
@@ -737,12 +853,31 @@ class Level2Simulation:
                 continue
 
             ceiling = self._ceiling(authority, position)
+
+            # Defensive departure: a train standing at a station only sets off
+            # once enough authority is ahead of it.
+            if held_station is not None:
+                available = (
+                    authority.end_of_authority - position if authority is not None else 0.0
+                )
+                if available < self.min_departure_authority - 1e-9:
+                    ceiling = 0.0
+                    if hold_started is None:
+                        hold_started = elapsed
+                else:
+                    if hold_started is not None:
+                        self.departure_holds.append((hold_started, elapsed, held_station[1]))
+                    held_station = None
+                    hold_started = None
+
             finished = (
                 next_index >= len(self.authorities)
                 and speed <= 1e-9
                 and ceiling <= 1e-9
             )
             if finished:
+                if hold_started is not None:
+                    self.departure_holds.append((hold_started, elapsed, held_station[1]))
                 break
             if elapsed > SIM_TIME_LIMIT_SECONDS:
                 raise RuntimeError(
@@ -761,6 +896,7 @@ class Level2Simulation:
             # Snap the final integration step to the station, stop exactly,
             # and begin the configured dwell. The station is then behind the
             # train, so _ceiling no longer constrains acceleration away.
+            reached_station = None
             if authority is not None:
                 reached_station = next(
                     (
@@ -776,6 +912,8 @@ class Level2Simulation:
                     position = station_position
                     dwell_remaining = dwell_seconds
                     speed = 0.0
+                    held_station = (station_position, station_name)
+                    hold_started = None
                     if dwell_seconds > 0:
                         dwell_start = (step + 1) * dt
                         self.station_dwells.append((
@@ -783,6 +921,14 @@ class Level2Simulation:
                             dwell_start + dwell_seconds,
                             station_name,
                         ))
+
+            # Stop exactly at the stopping point short of the end of authority
+            # (only when crossing it; never pull the train backwards).
+            if authority is not None and reached_station is None:
+                stop_position = self._stop_position(authority)
+                if previous_position < stop_position <= position + 1e-9:
+                    position = stop_position
+                    speed = 0.0
 
             if authority is not None and position >= authority.end_of_authority:
                 position = authority.end_of_authority
@@ -804,8 +950,8 @@ class Level2Simulation:
     def motion_state_at(self, elapsed: float) -> str | None:
         """Return the train's actual motion trend: motoring, braking or None."""
         index = min(max(int(elapsed / SIM_STEP_SECONDS + 1e-9), 0), len(self.speeds) - 1)
-        if index == 0:
-            return None
+        if index == 0 or self.speeds[index] <= 1e-9:
+            return None                      # standing still: neither M nor B
         change = self.speeds[index] - self.speeds[index - 1]
         if change > 1e-8:
             return "motoring"
@@ -1213,6 +1359,26 @@ class SystemMessages:
             self._lines_group.append(line)
 
 
+class LineNameLabel:
+    """The line name label of the Level 2 display."""
+
+    def __init__(self, root: ET.Element) -> None:
+        group = find_by_id(root, "line_name")
+        self._text = next(
+            element for element in group.iter()
+            if element.tag.rsplit("}", 1)[-1] == "text"
+        )
+        self._shown = None
+
+    def update(self, name: str) -> None:
+        if name == self._shown:
+            return
+        self._shown = name
+        for child in list(self._text):
+            self._text.remove(child)
+        self._text.text = name
+
+
 # --------------------------------------------------------------------------
 # Profile loading and rendering
 # --------------------------------------------------------------------------
@@ -1278,6 +1444,8 @@ def build_video(args: argparse.Namespace) -> None:
     l2_acceleration = float(level2.get("acceleration_mps2", acceleration))
     anticipate = bool(level2.get("anticipate_speed_restrictions", True))
     hold_at_zero = float(level2.get("hold_at_zero_seconds", 0.0))
+    eoa_margin = float(level2.get("eoa_margin_m", 20.0))
+    min_departure_authority = float(level2.get("station_departure_min_authority_m", 50.0))
     ntc_acceleration_duration = (target_speed - initial_speed) * MPH_TO_MPS / acceleration
     # Parse event times once the Level 2 entry event is known.
     events, movement_authorities, transition_events = parse_timeline(config, 0.0)
@@ -1338,6 +1506,7 @@ def build_video(args: argparse.Namespace) -> None:
         "braking",
         "fasdo",
         "platform_countdown",
+        "line_name",
         "system_messages",
         "example_message",
         "time",
@@ -1366,6 +1535,10 @@ def build_video(args: argparse.Namespace) -> None:
         raise ValueError("--fps and --width must be greater than zero.")
     if level2_start_time <= ntc_acceleration_duration:
         raise ValueError("Level 2 entry must occur after the train reaches target speed.")
+    if eoa_margin < 0:
+        raise ValueError("level2.eoa_margin_m cannot be negative.")
+    if min_departure_authority < 0:
+        raise ValueError("level2.station_departure_min_authority_m cannot be negative.")
     if hold_at_zero < 0:
         raise ValueError("The hold at zero speed cannot be negative.")
 
@@ -1391,6 +1564,8 @@ def build_video(args: argparse.Namespace) -> None:
             acceleration_mps2=l2_acceleration,
             deceleration_mps2=deceleration,
             anticipate=anticipate,
+            eoa_margin_m=eoa_margin,
+            min_departure_authority_m=min_departure_authority,
         )
         level2_duration = simulation.duration
         planning_area = PlanningArea(root)
@@ -1421,6 +1596,8 @@ def build_video(args: argparse.Namespace) -> None:
     set_fasdo_state(root, False)
     system_messages = parse_system_messages(events)
     message_display = SystemMessages(root, system_messages)
+    line_label = LineNameLabel(root)
+    line_label.update("")            # blank unless a movement authority names the line
     aws_active = False
     aws_event_index = 0
     ato_active = False
@@ -1446,18 +1623,38 @@ def build_video(args: argparse.Namespace) -> None:
             f"accelerate {l2_acceleration:g} / brake {deceleration:g} m/s², "
             f"look-ahead braking {'on' if anticipate else 'off'}"
         )
+        print(
+            f"  Defensive driving: stop {eoa_margin:g} m short of the end of authority "
+            f"(unless at a station); leave a station only with "
+            f">= {min_departure_authority:g} m of authority ahead"
+        )
         for authority in movement_authorities:
             speeds = ", ".join(f"{s:g} mph x {l:g} m" for l, s in authority.speed_profile)
             print(
                 f"  {authority.ma_id}: issued at L2 +{authority.issue_time:g}s "
                 f"({level2_start_time + authority.issue_time:.2f}s), "
                 f"{authority.length_m:g} m from {authority.starts_at}; {speeds}"
+                + (f"; line {authority.line_name!r}" if authority.line_name else "")
             )
             if authority.station_name is not None:
                 print(
                     f"    Station {authority.station_name!r}: "
                     f"{authority.station_offset_from_end_m:g} m before MA end; "
                     f"dwell {authority.station_dwell_time_seconds:g} s"
+                )
+        for hold_start, hold_end, hold_station in simulation.departure_holds:
+            if hold_end - hold_start < 0.05:
+                print(
+                    f"  Held at {hold_station!r} from {level2_start_time + hold_start:.1f}s "
+                    f"to the end of the simulation: never given "
+                    f"{min_departure_authority:g} m of authority"
+                )
+            else:
+                print(
+                    f"  Held at {hold_station!r} for {hold_end - hold_start:.1f}s "
+                    f"({level2_start_time + hold_start:.1f}s to "
+                    f"{level2_start_time + hold_end:.1f}s) waiting for "
+                    f"{min_departure_authority:g} m of authority"
                 )
         print(
             f"  Level 2 simulation ends at {simulation.positions[-1]:.0f} m "
@@ -1556,11 +1753,11 @@ def build_video(args: argparse.Namespace) -> None:
                             permitted_speed_mps(authority, position) / MPH_TO_MPS
                         )
                         planning_area.update(authority, position)
-                        braking_curve_mph = simulation.braking_curve_speed_mph(
-                            authority, position
-                        )
-                        braking_target_mph = simulation.braking_target_mph(
-                            authority, position
+                        line_label.update(line_name_at(authority, position))
+                        braking_curve_mph, braking_target_mph = (
+                            simulation.braking_indication(
+                                authority, position, speed_mph
+                            )
                         )
                         station_braking_mph = simulation.station_braking_curve_mph(
                             authority, position
