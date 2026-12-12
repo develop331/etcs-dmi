@@ -318,9 +318,9 @@
             </g>
         </g>
         <g id="line_name" transform="matrix(1,0,0,1,13,0)">
-            <g transform="matrix(86.613915,0,0,86.613915,2408.291951,1967)">
+            <g transform="matrix(54.166667,0,0,54.166667,2369.916219,1967)">
             </g>
-            <text x="2211px" y="1967px" style="font-family:'Arial-BoldMT', 'Arial', sans-serif;font-weight:700;font-size:86.614px;fill:white;stroke:white;stroke-width:1px;stroke-linecap:butt;stroke-miterlimit:2;">LINE</text>
+            <text x="2249.496px" y="1967px" style="font-family:'ArialMT', 'Arial', sans-serif;font-size:54.167px;fill:white;stroke:white;stroke-width:1px;stroke-linecap:butt;stroke-miterlimit:2;">LINE</text>
         </g>
         <g id="speed_hook">
             <g id="speed_limit" transform="matrix(1.095238,0,0,1.095238,-35.714286,4)">
@@ -438,6 +438,39 @@
                 <g transform="matrix(-1,-0,-0,1,4923.812664,-61)">
                     <path d="M2461.906,659L2483,697L2440.813,697L2461.906,659Z" style="fill:white;"/>
                 </g>
+            </g>
+        </g>
+    </g>
+    <g id="fasdo">
+        <g transform="matrix(1,0,0,1.111111,0,-191.666667)">
+            <path d="M2953,1725L2737,1725L2780.2,1653L2909.8,1653L2953,1725Z" style="fill:rgb(0,197,17);"/>
+        </g>
+        <circle cx="2777" cy="1735" r="21" style="fill:rgb(0,197,17);"/>
+        <g transform="matrix(1,0,0,1,139,0)">
+            <circle cx="2777" cy="1735" r="21" style="fill:rgb(0,197,17);"/>
+        </g>
+        <path d="M2889.998,1769.748L2946.714,1769.748" style="fill:none;stroke:rgb(0,255,22);stroke-width:12.5px;"/>
+        <g id="platform_countdown" transform="matrix(0.625447,0,0,0.625447,1092.574604,473.883101)">
+            <g transform="matrix(86.613915,0,0,86.613915,2357.816508,1967)">
+            </g>
+            <text x="2261.475px" y="1967px" style="font-family:'ArialMT', 'Arial', sans-serif;font-size:86.614px;fill:white;stroke:white;stroke-width:1.6px;stroke-linecap:butt;stroke-miterlimit:2;">10</text>
+        </g>
+    </g>
+    <g id="system_messages">
+        <path d="M1558.022,1876L1620,1996L1496.043,1996L1558.022,1876Z" style="fill:rgb(90,92,92);"/>
+        <g transform="matrix(-1,-0,0,-1,3116.043307,4134)">
+            <path d="M1558.022,1876L1620,1996L1496.043,1996L1558.022,1876Z" style="fill:rgb(90,92,92);"/>
+        </g>
+        <g id="example_message">
+            <g id="time" transform="matrix(0.899041,0,0,0.899041,84.503284,185.386949)">
+                <g transform="matrix(54.166667,0,0,54.166667,375.754272,1883.800049)">
+                </g>
+                <text x="248.246px" y="1883.8px" style="font-family:'ArialMT', 'Arial', sans-serif;font-size:54.167px;fill:white;">1<tspan x="274.35px 304.475px 319.525px 345.629px " y="1883.8px 1883.8px 1883.8px 1883.8px ">1:11</tspan></text>
+            </g>
+            <g id="content" transform="matrix(1.472179,0,0,1.472179,76.843711,-882.790536)">
+                <g transform="matrix(48.114611,0,0,48.114611,689.652355,1883.800049)">
+                </g>
+                <text x="245.72px" y="1883.8px" style="font-family:'Arial-BoldMT', 'Arial', sans-serif;font-weight:700;font-size:48.115px;fill:white;">Message goes here</text>
             </g>
         </g>
     </g>
