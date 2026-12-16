@@ -232,8 +232,7 @@
             </g>
             <text x="1712px" y="1716px" style="font-family:'Arial-BoldMT', 'Arial', sans-serif;font-weight:700;font-size:83.82px;fill:rgb(0,255,22);">A<tspan x="1766.311px 1815.997px " y="1716px 1716px ">TO</tspan></text>
         </g>
-        <rect x="1653.543" y="1553" width="270.457" height="262" style="fill:none;stroke:rgb(0,12,29);stroke-width:8.33px;"/>
-        <g>
+        <g transform="matrix(1,0,0,1,-11,0)">
             <g transform="matrix(1,0,0,1,8,7)">
                 <path d="M2006.776,1930.868C2010.279,1904.331 2033.013,1886.308 2060.5,1886.308C2079.615,1886.308 2096.431,1896.226 2106.08,1911.192" style="fill:none;stroke:white;stroke-width:8.33px;"/>
             </g>
@@ -277,6 +276,42 @@
             <rect x="205" y="1839" width="16" height="95" style="fill:white;"/>
         </g>
     </g>
+    <g id="boxes">
+        <rect x="1653.543" y="1553" width="270.457" height="262" style="fill:none;stroke:rgb(0,12,29);stroke-width:8.33px;"/>
+        <g transform="matrix(1,0,0,1,270.456693,0)">
+            <rect x="1653.543" y="1553" width="270.457" height="262" style="fill:none;stroke:rgb(0,12,29);stroke-width:8.33px;"/>
+        </g>
+        <g transform="matrix(1,0,0,1,270.456693,262)">
+            <rect x="1653.543" y="1553" width="270.457" height="262" style="fill:none;stroke:rgb(0,12,29);stroke-width:8.33px;"/>
+        </g>
+        <g transform="matrix(1,0,0,1,1053,1)">
+            <rect x="1653.543" y="1553" width="270.457" height="262" style="fill:none;stroke:rgb(0,12,29);stroke-width:8.33px;"/>
+        </g>
+        <g transform="matrix(1,0,0,1,540.913386,262)">
+            <rect x="1653.543" y="1553" width="270.457" height="262" style="fill:none;stroke:rgb(0,12,29);stroke-width:8.33px;"/>
+        </g>
+        <g transform="matrix(1.043493,0,0,0.553435,-1725.461639,954.515267)">
+            <rect x="1653.543" y="1553" width="270.457" height="262" style="fill:none;stroke:rgb(0,12,29);stroke-width:9.98px;"/>
+        </g>
+        <g transform="matrix(1.043493,0,0,1.077418,-1725.461639,-138.229849)">
+            <rect x="1653.543" y="1553" width="270.457" height="262" style="fill:none;stroke:rgb(0,12,29);stroke-width:7.86px;"/>
+        </g>
+        <g transform="matrix(0.742401,0,0,0.767176,196.513591,127.576336)">
+            <rect x="1653.543" y="1553" width="270.457" height="262" style="fill:none;stroke:rgb(0,12,29);stroke-width:11.04px;"/>
+        </g>
+        <g transform="matrix(0.685717,0,0,1,-30.319087,-0.190037)">
+            <rect x="1653.543" y="1553" width="270.457" height="262" style="fill:none;stroke:rgb(0,12,29);stroke-width:9.72px;"/>
+        </g>
+        <g transform="matrix(4.361683,0,0,1.912214,-6930.011878,-1155.667939)">
+            <rect x="1653.543" y="1553" width="270.457" height="262" style="fill:none;stroke:rgb(0,12,29);stroke-width:2.47px;"/>
+        </g>
+        <g transform="matrix(1,0,0,1,540.913386,262)">
+            <rect x="1653.543" y="1553" width="270.457" height="262" style="fill:none;stroke:rgb(0,12,29);stroke-width:8.33px;"/>
+        </g>
+        <g transform="matrix(5.0704,0,0,1.912214,-8101.905575,-1155.667939)">
+            <rect x="1653.543" y="1553" width="270.457" height="262" style="fill:none;stroke:rgb(0,12,29);stroke-width:2.17px;"/>
+        </g>
+    </g>
     <g id="exclusively-ntc">
         <g id="aws-lit" transform="matrix(0.367178,0,0,0.367178,1961.291011,128.709775)">
             <use xlink:href="#_Image1" x="0" y="0" width="1843px" height="1843px"/>
@@ -285,9 +320,6 @@
             <use xlink:href="#_Image2" x="0" y="0" width="1843px" height="1843px"/>
         </g>
         <g>
-            <g transform="matrix(0.685717,0,0,1,-30.319087,-0.190037)">
-                <rect x="1653.543" y="1553" width="270.457" height="262" style="fill:none;stroke:rgb(0,12,29);stroke-width:9.72px;"/>
-            </g>
             <g id="tso-button" transform="matrix(0.832156,0,0,0.832156,-297.633889,280.77841)">
                 <g transform="matrix(83.819918,0,0,83.819918,1884.305593,1716)">
                 </g>

@@ -1,0 +1,347 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DMI at video time</title>
+<style>
+:root{--bg:#0b1624;--panel:#122134;--line:#264059;--txt:#d7dee6;--dim:#8697a8;--acc:#e3d52b;--bad:#e5645a;--ok:#5fbf7a;color-scheme:dark}
+@media (prefers-color-scheme:light){:root{--bg:#eef1f4;--panel:#fff;--line:#c5cfd9;--txt:#16222e;--dim:#5b6b7a;--acc:#8a7b00;--bad:#b3261e;--ok:#1f7a3a;color-scheme:light}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif}
+button,input,select,textarea{font:inherit;color:inherit}
+button,.file{background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:5px 10px;cursor:pointer}
+button:hover,.file:hover{border-color:var(--acc)}
+input[type=number]{width:80px;background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:4px 6px}
+:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+.file input{display:none}.file.ok{border-color:var(--ok)}
+.app{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px;padding:14px;max-width:1600px;margin:auto}
+@media (max-width:900px){.app{grid-template-columns:1fr}}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:10px;margin-bottom:14px}
+.panel:last-child{margin-bottom:0}
+video{width:100%;max-height:50vh;background:#000;border-radius:4px;display:block}
+#dmi{background:#000;border-radius:4px;aspect-ratio:2992/2481;width:100%;overflow:hidden;position:sticky;top:14px}
+#dmi svg{width:100%;height:100%;display:block}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px}
+.bar:first-child{margin-top:0}
+.clock{font-variant-numeric:tabular-nums;font-size:22px;font-weight:600;color:var(--acc)}
+.readout{color:var(--dim);font-variant-numeric:tabular-nums}
+#status{color:var(--dim);min-height:1.4em;margin-top:6px}
+#status.err{color:var(--bad);white-space:pre-wrap;font:12px ui-monospace,monospace}
+#status.good{color:var(--ok)}
+textarea{width:100%;height:46vh;margin-top:8px;background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:8px;font:12px/1.45 ui-monospace,Menlo,Consolas,monospace;resize:vertical;tab-size:2;white-space:pre}
+textarea.bad{border-color:var(--bad)}
+input[type=range]{flex:1;min-width:160px}
+h2{margin:0;font-size:15px}
+</style>
+</head>
+<body>
+<div class="app">
+  <div>
+    <section class="panel">
+      <div class="bar">
+        <label class="file" id="f-video">Choose video <input type="file" accept="video/*"></label>
+        <label class="file" id="f-py" title="Defaults to class700_ntc_transition.py from GitHub">Use a local .py instead <input type="file" accept=".py"></label>
+        <label class="file" id="f-svg" title="Defaults to DMI.svg from GitHub">Use a local .svg instead <input type="file" accept=".svg,image/svg+xml"></label>
+      </div>
+      <div id="status">Loading the Python runtime and your files from GitHub…</div>
+    </section>
+    <section class="panel">
+      <video id="v" controls preload="auto" hidden></video>
+      <div id="noVideo" class="readout">No video yet. Use the slider to scrub through the simulation.</div>
+      <div class="bar">
+        <span class="clock" id="clock">0.000 s</span>
+        <label>Offset <input type="number" id="offset" value="0" step="0.1" title="Simulation time = video time + offset"> s</label>
+        <span class="readout" id="info"></span>
+      </div>
+      <div class="bar" id="simBar"><input type="range" id="scrub" min="0" max="1" step="0.01" value="0" aria-label="Simulation time"><button id="playSim">Play</button></div>
+    </section>
+    <section class="panel">
+      <div class="bar"><h2>Profile JSON</h2>
+        <button id="reset" title="Reload class700_profile.json from GitHub">Reload from GitHub</button>
+        <label class="file" id="f-json">Open file… <input type="file" accept=".json,application/json"></label>
+        <button id="save">Download</button>
+        <span class="readout" id="applied"></span>
+      </div>
+      <textarea id="json" spellcheck="false" aria-label="Profile JSON"></textarea>
+    </section>
+  </div>
+  <div><div id="dmi" aria-label="Driver machine interface"></div></div>
+</div>
+
+<script type="text/x-python" id="glue">import json, math, importlib, xml.etree.ElementTree as ET
+importlib.invalidate_caches()
+import class700_ntc_transition as m
+
+ET.register_namespace("", m.SVG_NS)
+ET.register_namespace("xlink", "http://www.w3.org/1999/xlink")
+ET.register_namespace("serif", "http://www.serif.com/")
+
+
+class Session:
+    def __init__(self, profile_text, svg_text):
+        self.svg_text = svg_text
+        config = json.loads(profile_text)
+        for key in ("train", "level2", "events"):
+            if key not in config:
+                raise ValueError(f"The profile must contain '{key}'.")
+        l2 = config["level2"]
+        self.decel = float(l2["deceleration_mps2"])
+        acc = float(l2.get("acceleration_mps2", 0.7))
+        anticipate = bool(l2.get("anticipate_speed_restrictions", True))
+        eoa = float(l2.get("eoa_margin_m", 20.0))
+        mind = float(l2.get("station_departure_min_authority_m", 50.0))
+        events, mas, te = m.parse_timeline(config, 0.0)
+        self.l2_start = te["level2_entry_time"]
+        events, mas, te = m.parse_timeline(config, self.l2_start)
+        self.events = events
+        self.ann = te["announcement_time"]
+        self.ack = te["acknowledgement_time"]
+        self.ack_dur = te["acknowledgement_duration"]
+        self.flash = te["flash_interval"]
+        self.lead = self.l2_start - self.ann
+        self.ack_delay = self.ack - self.ann
+        self.r_ann = te["ntc_transition_announcement_time"]
+        r_ack = te["ntc_transition_acknowledgement_time"]
+        self.r_ack_dur = te["ntc_transition_acknowledgement_duration"]
+        self.r_flash = te["ntc_transition_flash_interval"]
+        self.ntc_entry = te["ntc_entry_time"]
+        self.rbc_off = te["rbc_disconnect_time"]
+        self.r_ann_dur = r_ack - self.r_ann
+        self.r_post = self.ntc_entry - r_ack - self.r_ack_dur
+        self.r_rbc_delay = self.rbc_off - self.ntc_entry
+        self.aws = [(e["time_seconds"], e["action"] == "activate")
+                    for e in events if e["type"] == "aws"]
+        self.ato_times = [e["time_seconds"] for e in events if e["type"] == "engage_ato"]
+        self.init_segs = m.build_ntc_speed_segments(events, 0.0, self.l2_start)
+        self.l2_entry_speed = m.ntc_speed_at(self.init_segs, self.l2_start, fallback=0.0)
+        self.sim = None
+        if mas:
+            self.sim = m.Level2Simulation(
+                mas, entry_speed_mph=self.l2_entry_speed, acceleration_mps2=acc,
+                deceleration_mps2=self.decel, anticipate=anticipate,
+                eoa_margin_m=eoa, min_departure_authority_m=mind)
+        el = max(0.0, self.ntc_entry - self.l2_start)
+        if self.sim is None:
+            self.entry_speed = max(0.0, self.l2_entry_speed - self.decel * el / m.MPH_TO_MPS)
+        else:
+            self.entry_speed = self.sim.state_at(el)[1]
+        self.ret_segs = m.build_ntc_speed_segments(
+            events, self.ntc_entry, None, initial_speed_mph=self.entry_speed)
+        total = m.ntc_profile_end(self.ret_segs, self.rbc_off)
+        self.total = max(total, self.rbc_off, self.r_ann)
+        self.messages = m.parse_system_messages(events)
+        self.reset_view()
+
+    def reset_view(self):
+        root = ET.fromstring(self.svg_text)
+        self.root = root
+        m.configure_ntc_start(root)
+        m.set_aws_state(root, False)
+        m.set_ato_state(root, False)
+        m.set_fasdo_state(root, False)
+        self.msgs = m.SystemMessages(root, self.messages)
+        self.line = m.LineNameLabel(root)
+        self.line.update("")
+        if self.sim is not None:
+            self.pa = m.PlanningArea(root)
+            self.hook = m.SpeedHook(root)
+        self.last = 0.0
+        self.phase = ""
+        self.speed = 0.0
+
+    def _l2(self, le):
+        sim = self.sim
+        if sim is None:
+            sp = max(0.0, self.l2_entry_speed - self.decel * le / m.MPH_TO_MPS)
+            return sp, ("braking" if sp > 0 else None), None
+        pos, sp, auth = sim.state_at(le)
+        motion = sim.motion_state_at(le)
+        dwell = None
+        for s, e, _ in sim.station_dwells:
+            if s - 1e-9 <= le < e - 1e-9:
+                dwell = max(0.0, e - le)
+                break
+        perm = m.permitted_speed_mps(auth, pos, le) / m.MPH_TO_MPS
+        self.pa.update(auth, pos)
+        self.line.update(m.line_name_at(auth, pos))
+        bc, bt = sim.braking_indication(auth, pos, sp, le)
+        self.hook.update(perm, bc, bt, sim.station_braking_curve_mph(auth, pos))
+        self.phase = f"L2 {auth.ma_id if auth else '(no MA)'}, {pos:.0f} m"
+        return sp, motion, dwell
+
+    def frame(self, t):
+        e = min(max(float(t), 0.0), self.total)
+        if e < self.last:
+            self.reset_view()
+        self.last = e
+        root = self.root
+        active, last = False, None
+        for ts, a in self.aws:
+            if ts <= e + 1e-9:
+                active, last = a, (ts, a)
+        m.set_aws_state(root, active)
+        if last and e < last[0] + (0.4 if last[1] else 1.25) - 1e-9:
+            if last[1]:
+                m.set_visible(root, "aws-unlit", True)
+            m.hide_aws_lit(root)
+        ato = any(ts <= e + 1e-9 for ts in self.ato_times)
+        motion, dwell = None, None
+        if e >= self.ntc_entry:
+            m.configure_ntc_start(root)
+            m.set_visible(root, "rbc-connection", e < self.rbc_off)
+            speed = m.ntc_speed_at(self.ret_segs, e, fallback=self.entry_speed)
+            self.phase = "NTC (return)"
+            ato = False
+        elif e >= self.r_ann:
+            self.phase = m.apply_l2_to_ntc_transition(
+                root, e - self.r_ann, self.r_ann_dur, self.r_ack_dur,
+                self.r_flash, self.r_post, self.r_rbc_delay)
+            if e >= self.l2_start:
+                speed, motion, dwell = self._l2(e - self.l2_start)
+            else:
+                speed = m.ntc_speed_at(self.init_segs, e, fallback=0.0)
+            ato = False
+        elif e < self.ann:
+            speed = m.ntc_speed_at(self.init_segs, e, fallback=0.0)
+            m.configure_ntc_start(root)
+            self.phase = "NTC"
+        else:
+            te = e - self.ann
+            self.phase = m.apply_transition_state(
+                root, te, self.lead, self.ack_delay, self.ack_dur, self.flash)
+            if e < self.l2_start:
+                speed = m.ntc_speed_at(self.init_segs, e, fallback=0.0)
+            else:
+                speed, motion, dwell = self._l2(te - self.lead)
+        in_dwell = dwell is not None
+        m.set_ato_state(root, ato and not in_dwell, None if in_dwell else motion)
+        m.set_fasdo_state(root, in_dwell, dwell or 0.0)
+        self.msgs.update(e)
+        m.set_speed_text(root, speed)
+        m.set_needle(root, speed)
+        self.speed = speed
+        return ET.tostring(root, encoding="unicode")
+
+    def info(self):
+        return json.dumps({"phase": self.phase, "speed": round(self.speed, 1), "total": self.total})
+
+
+def make_session(profile_text, svg_text):
+    return Session(profile_text, svg_text)
+</script>
+<script src="https://cdn.jsdelivr.net/npm/pyodide@0.26.4/pyodide.js"></script>
+<script>
+const $ = id => document.getElementById(id), v = $("v");
+const RAW = "https://raw.githubusercontent.com/develop331/etcs-dmi/main/";
+const src = {py: null, svg: null};
+let videoFile = null, py = null, session = null, total = 0, lastKey = null, busy = false;
+let simClock = 0, simPlaying = false, simStamp = 0, looping = false, timer = null;
+
+function say(t, cls){ const s = $("status"); s.textContent = t; s.className = cls || ""; }
+const fetchText = async name => {
+  const r = await fetch(RAW + name, {cache: "no-cache"});
+  if (!r.ok) throw new Error(name + ": HTTP " + r.status);
+  return r.text();
+};
+
+async function init(){
+  try{
+    const [rt, pyText, svgText, jsonText] = await Promise.all([
+      loadPyodide(), fetchText("class700_ntc_transition.py"), fetchText("DMI.svg"), fetchText("class700_profile.json")]);
+    py = rt; src.py = pyText; src.svg = svgText;
+    $("json").value = jsonText;
+    installProgram();
+    build("Loaded from GitHub.");
+  }catch(err){
+    say("Could not load from GitHub: " + (err.message || err) +
+        "\nUse the local .py and .svg buttons above, and Open file… for the profile.", "err");
+    if (!py) try{ py = await loadPyodide(); }catch(e){}
+  }
+}
+function installProgram(){
+  py.FS.writeFile("class700_ntc_transition.py", src.py);
+  py.runPython("import sys; sys.modules.pop('class700_ntc_transition', None)");
+  py.runPython($("glue").textContent);
+}
+
+/* ---- build / rebuild a session from the editor text ---- */
+function build(okMessage){
+  if (!py || !src.py || !src.svg) return;
+  const text = $("json").value;
+  try{ JSON.parse(text); }
+  catch(err){ $("json").classList.add("bad"); say("Not valid JSON yet, so the DMI keeps the last good version:\n" + err.message, "err"); return; }
+  $("json").classList.remove("bad");
+  try{
+    const next = py.globals.get("make_session")(text, src.svg);
+    const info = JSON.parse(next.info());
+    session = next; total = info.total;
+    $("scrub").max = total;
+    lastKey = null;
+    say(okMessage || "Applied.", "good");
+    $("applied").textContent = "Simulation length " + total.toFixed(1) + " s";
+    render(); schedule();
+  }catch(err){
+    say("The profile was rejected, so the DMI keeps the last good version:\n" + (err.message || err).toString().split("\n").slice(-3).join("\n"), "err");
+  }
+}
+$("json").addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => build("Applied."), 700); });
+$("json").addEventListener("keydown", e => {
+  if (e.key === "Tab"){ e.preventDefault(); const t = e.target, s = t.selectionStart;
+    t.setRangeText("  ", s, t.selectionEnd, "end"); t.dispatchEvent(new Event("input")); }
+});
+
+/* ---- inputs ---- */
+const pick = (id, fn) => $(id).querySelector("input").onchange = e => { const f = e.target.files[0]; if (f){ fn(f); $(id).classList.add("ok"); } };
+pick("f-video", f => {
+  videoFile = f; v.src = URL.createObjectURL(f); v.hidden = false; $("noVideo").hidden = true; $("simBar").hidden = true; lastKey = null;
+});
+pick("f-py", async f => { src.py = await f.text(); if (py){ installProgram(); build("Using local program."); } });
+pick("f-svg", async f => { src.svg = await f.text(); build("Using local SVG."); });
+pick("f-json", async f => { $("json").value = await f.text(); build("Loaded " + f.name + "."); });
+$("reset").onclick = async () => {
+  try{ $("json").value = await fetchText("class700_profile.json"); build("Reloaded profile from GitHub."); }
+  catch(err){ say("Could not reload: " + err.message, "err"); }
+};
+$("save").onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([$("json").value], {type: "application/json"}));
+  a.download = "profile.json"; a.click();
+};
+
+/* ---- time source and rendering ---- */
+const simTime = () => videoFile ? v.currentTime + (parseFloat($("offset").value) || 0) : simClock;
+function render(){
+  if (!session || busy) return;
+  const t = simTime(), key = Math.round(t * 30) + "|" + $("offset").value;
+  if (key === lastKey) return;
+  busy = true;
+  try{
+    $("dmi").innerHTML = session.frame(t);
+    const info = JSON.parse(session.info());
+    $("clock").textContent = Math.max(0, t).toFixed(3) + " s";
+    $("info").textContent = Math.round(info.speed) + " mph · " + info.phase;
+    lastKey = key;
+  }catch(err){ say("Render error: " + (err.message || err).toString().split("\n").slice(-3).join("\n"), "err"); session = null; }
+  busy = false;
+}
+function schedule(){
+  if (looping) return; looping = true;
+  const next = () => { looping = false; render(); if (session) schedule(); };
+  if (videoFile && v.requestVideoFrameCallback && !v.paused) v.requestVideoFrameCallback(next);
+  else requestAnimationFrame(next);
+}
+v.addEventListener("seeked", render);
+$("scrub").oninput = e => { simClock = parseFloat(e.target.value); };
+$("playSim").onclick = () => {
+  simPlaying = !simPlaying; $("playSim").textContent = simPlaying ? "Pause" : "Play"; simStamp = performance.now();
+  if (simPlaying) (function step(){
+    if (!simPlaying) return;
+    const now = performance.now(); simClock = Math.min(total, simClock + (now - simStamp) / 1000); simStamp = now;
+    $("scrub").value = simClock; requestAnimationFrame(step);
+  })();
+};
+init();
+</script>
+</body>
+</html>

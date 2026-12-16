@@ -67,68 +67,593 @@
             "flash_interval_seconds": 0.3
         },
         {
-            "time_seconds": 114.0,
+            "time_seconds": 117.0,
             "type": "ntc_speed_change",
             "target_speed_mph": 60,
             "acceleration_mps2": 1.0345
         },
         {
-            "time_seconds": 117.0,
+            "time_seconds": 118.0,
             "type": "level2_entry"
         },
         {
-            "time_seconds": 117.0,
+            "time_seconds": 118.0,
             "type": "movement_authority",
             "comment": "01.57 to 02.22 0-50mph",
             "authority": {
                 "id": "MA1",
-                "length_m": 500,
+                "length_m": 175,
                 "starts_at": "train",
-                "line_name": "UM",
+                "line_name": "DOWN",
                 "speed_profile": [
                     {
-                        "length_m": 180,
+                        "length_m": 70,
                         "speed_mph": 60
                     },
                     {
-                        "length_m": 320,
+                        "length_m": 105,
                         "speed_mph": 50
                     }
                 ],
                 "gradient_profile": [
                     {
-                        "length_m": 280,
+                        "length_m": 140,
                         "gradient": -9
                     },
                     {
-                        "length_m": 220,
+                        "length_m": 35,
+                        "gradient": -3
+                    }
+                ]
+            }
+        },
+        {
+            "time_seconds": 118.5,
+            "type": "movement_authority",
+            "authority": {
+                "id": "MA2",
+                "length_m": 251,
+                "starts_at": "previous_ma_end",
+                "line_name": "DOWN",
+                "speed_profile": [
+                    {
+                        "length_m": 251,
+                        "speed_mph": 50
+                    }
+                ],
+                "gradient_profile": [
+                    {
+                        "length_m": 251,
                         "gradient": -1
                     }
                 ]
             }
         },
         {
-            "time_seconds": 300,
+            "time_seconds": 119,
+            "type": "system_message",
+            "message": "Passed CITHOSP",
+            "duration_seconds": 20,
+            "alert": false
+        },
+        {
+            "time_seconds": 126,
+            "type": "engage_ato"
+        },
+        {
+            "time_seconds": 130,
+            "type": "movement_authority",
+            "authority": {
+                "id": "MA3",
+                "length_m": 251,
+                "starts_at": "previous_ma_end",
+                "line_name": "SC A",
+                "speed_profile": [
+                    {
+                        "length_m": 251,
+                        "speed_mph": 30
+                    }
+                ],
+                "gradient_profile": [
+                    {
+                        "length_m": 251,
+                        "gradient": 0
+                    }
+                ],
+                "station": {
+                    "name": "Stepford Central",
+                    "offset_from_end_m": 5,
+                    "dwell_time_seconds": 30
+                }
+            }
+        },
+        {
+            "time_seconds": 130,
+            "type": "system_message",
+            "message": "Route A",
+            "duration_seconds": 30.0,
+            "alert": true
+        },
+        {
+            "time_seconds": 156,
+            "type": "movement_authority",
+            "authority": {
+                "id": "MA4",
+                "length_m": 131,
+                "starts_at": "previous_ma_end",
+                "line_name": "DOWN",
+                "speed_profile": [
+                    {
+                        "length_m": 131,
+                        "speed_mph": 30
+                    }
+                ],
+                "gradient_profile": [
+                    {
+                        "length_m": 131,
+                        "gradient": -1
+                    }
+                ]
+            }
+        },
+        {
+            "time_seconds": 156.5,
+            "type": "movement_authority",
+            "authority": {
+                "id": "MA5",
+                "length_m": 148,
+                "starts_at": "previous_ma_end",
+                "line_name": "DOWN",
+                "speed_profile": [
+                    {
+                        "length_m": 148,
+                        "speed_mph": 50
+                    }
+                ],
+                "gradient_profile": [
+                    {
+                        "length_m": 96,
+                        "gradient": 0
+                    },
+                    {
+                        "length_m": 52,
+                        "gradient": -1
+                    }
+                ]
+            }
+        },
+        {
+            "time_seconds": 157,
+            "type": "movement_authority",
+            "authority": {
+                "id": "MA6",
+                "length_m": 231,
+                "starts_at": "previous_ma_end",
+                "line_name": "DOWN",
+                "speed_profile": [
+                    {
+                        "length_m": 231,
+                        "speed_mph": 50
+                    }
+                ],
+                "gradient_profile": [
+                    {
+                        "length_m": 231,
+                        "gradient": 0
+                    }
+                ]
+            }
+        },
+        {
+            "time_seconds": 157.5,
+            "type": "movement_authority",
+            "authority": {
+                "id": "MA7",
+                "length_m": 254,
+                "starts_at": "previous_ma_end",
+                "line_name": "DOWN",
+                "speed_profile": [
+                    {
+                        "length_m": 254,
+                        "speed_mph": 50
+                    }
+                ],
+                "gradient_profile": [
+                    {
+                        "length_m": 254,
+                        "gradient": -2
+                    }
+                ]
+            }
+        },
+        {
+            "time_seconds": 158,
+            "type": "movement_authority",
+            "authority": {
+                "id": "MA8",
+                "length_m": 210,
+                "starts_at": "previous_ma_end",
+                "line_name": "DOWN",
+                "speed_profile": [
+                    {
+                        "length_m": 210,
+                        "speed_mph": 50
+                    }
+                ],
+                "gradient_profile": [
+                    {
+                        "length_m": 210,
+                        "gradient": 0
+                    }
+                ],
+                "station": {
+                    "name": "Four Ways",
+                    "offset_from_end_m": 20,
+                    "dwell_time_seconds": 30
+                }
+            }
+        },
+        {
+            "time_seconds": 160,
+            "type": "system_message",
+            "message": "Arr SCENTRM",
+            "duration_seconds": 20,
+            "alert": false
+        },
+        {
+            "time_seconds": 170,
+            "type": "movement_authority",
+            "authority": {
+                "id": "MA9",
+                "length_m": 152,
+                "starts_at": "previous_ma_end",
+                "line_name": "DOWN",
+                "speed_profile": [
+                    {
+                        "length_m": 152,
+                        "speed_mph": 50
+                    }
+                ],
+                "gradient_profile": [
+                    {
+                        "length_m": 152,
+                        "gradient": -2
+                    }
+                ]
+            }
+        },
+        {
+            "time_seconds": 212,
+            "type": "system_message",
+            "message": "Dep SCENTRM",
+            "duration_seconds": 20,
+            "alert": false
+        },
+        {
+            "time_seconds": 267,
+            "type": "system_message",
+            "message": "Arr FRWAYSM",
+            "duration_seconds": 20,
+            "alert": false
+        },
+        {
+            "time_seconds": 310,
+            "type": "movement_authority",
+            "authority": {
+                "id": "MA10",
+                "length_m": 205,
+                "starts_at": "previous_ma_end",
+                "line_name": "DOWN",
+                "speed_profile": [
+                    {
+                        "length_m": 205,
+                        "speed_mph": 50
+                    }
+                ],
+                "gradient_profile": [
+                    {
+                        "length_m": 205,
+                        "gradient": 1
+                    }
+                ]
+            }
+        },
+        {
+            "time_seconds": 310.5,
+            "type": "movement_authority",
+            "authority": {
+                "id": "MA11",
+                "length_m": 251,
+                "starts_at": "previous_ma_end",
+                "line_name": "SE A",
+                "speed_profile": [
+                    {
+                        "length_m": 251,
+                        "speed_mph": 50
+                    }
+                ],
+                "gradient_profile": [
+                    {
+                        "length_m": 251,
+                        "gradient": 0
+                    }
+                ],
+                "station": {
+                    "name": "Stepford East",
+                    "offset_from_end_m": 5,
+                    "dwell_time_seconds": 31
+                }
+            }
+        },
+        {
+            "time_seconds": 311,
+            "type": "movement_authority",
+            "authority": {
+                "id": "MA12",
+                "length_m": 108,
+                "starts_at": "previous_ma_end",
+                "line_name": "DOWN",
+                "speed_profile": [
+                    {
+                        "length_m": 108,
+                        "speed_mph": 50
+                    }
+                ],
+                "gradient_profile": [
+                    {
+                        "length_m": 108,
+                        "gradient": -1
+                    }
+                ]
+            }
+        },  
+        {
+            "time_seconds": 315,
+            "type": "system_message",
+            "message": "Dep FRWAYSM",
+            "duration_seconds": 20,
+            "alert": false
+        },
+        {
+            "time_seconds": 320,
+            "type": "system_message",
+            "message": "Route A",
+            "duration_seconds": 30.0,
+            "alert": true
+        },
+        {
+            "time_seconds": 322,
+            "type": "movement_authority",
+            "authority": {
+                "id": "MA13",
+                "length_m": 182,
+                "starts_at": "previous_ma_end",
+                "line_name": "DOWN",
+                "speed_profile": [
+                    {
+                        "length_m": 182,
+                        "speed_mph": 50
+                    }
+                ],
+                "gradient_profile": [
+                    {
+                        "length_m": 182,
+                        "gradient": 2
+                    }
+                ]
+            }
+        },
+        {
+            "time_seconds": 322.5,
+            "type": "movement_authority",
+            "authority": {
+                "id": "MA14",
+                "length_m": 242,
+                "starts_at": "previous_ma_end",
+                "line_name": "DOWN",
+                "speed_profile": [
+                    {
+                        "length_m": 242,
+                        "speed_mph": 50
+                    }
+                ],
+                "gradient_profile": [
+                    {
+                        "length_m": 242,
+                        "gradient": 0
+                    }
+                ]
+            }
+        },
+        {
+            "time_seconds": 335,
+            "type": "movement_authority",
+            "authority": {
+                "id": "MA15",
+                "length_m": 249,
+                "starts_at": "previous_ma_end",
+                "line_name": "DOWN",
+                "speed_profile": [
+                    {
+                        "length_m": 249,
+                        "speed_mph": 50
+                    }
+                ],
+                "gradient_profile": [
+                    {
+                        "length_m": 249,
+                        "gradient": 2
+                    }
+                ]
+            }
+        },
+        {
+            "time_seconds": 337,
+            "type": "movement_authority",
+            "authority": {
+                "id": "MA16",
+                "length_m": 130,
+                "starts_at": "previous_ma_end",
+                "line_name": "DWC",
+                "speed_profile": [
+                    {
+                        "length_m": 130,
+                        "speed_mph": 50
+                    }
+                ],
+                "gradient_profile": [
+                    {
+                        "length_m": 130,
+                        "gradient": 2
+                    }
+                ],
+                "station": {
+                    "name": "Stepford High Street",
+                    "offset_from_end_m": 20,
+                    "dwell_time_seconds": 29
+                }
+            }
+        },  
+        {
+            "time_seconds": 357,
+            "type": "system_message",
+            "message": "Arr STEASTM",
+            "duration_seconds": 20,
+            "alert": false
+        },
+        {
+            "time_seconds": 405,
+            "type": "system_message",
+            "message": "Dep STEASTM",
+            "duration_seconds": 20,
+            "alert": false
+        },
+        {
+            "time_seconds": 425,
+            "type": "system_message",
+            "message": "Pass SEMCSDG",
+            "duration_seconds": 20,
+            "alert": false
+        },
+        {
+            "time_seconds": 430,
+            "type": "system_message",
+            "message": "Route A (Dn W.field Chord)",
+            "duration_seconds": 30.0,
+            "alert": true
+        },
+        {
+            "time_seconds": 433,
+            "type": "movement_authority",
+            "authority": {
+                "id": "MA17",
+                "length_m": 105,
+                "starts_at": "previous_ma_end",
+                "line_name": "DWC",
+                "speed_profile": [
+                    {
+                        "length_m": 105,
+                        "speed_mph": 50
+                    }
+                ],
+                "gradient_profile": [
+                    {
+                        "length_m": 105,
+                        "gradient": 9
+                    }
+                ]
+            }
+        },
+        {
+            "time_seconds": 435,
+            "type": "movement_authority",
+            "authority": {
+                "id": "MA18",
+                "length_m": 300,
+                "starts_at": "previous_ma_end",
+                "line_name": "DWC",
+                "speed_profile": [
+                    {
+                        "length_m": 300,
+                        "speed_mph": 50
+                    }
+                ],
+                "gradient_profile": [
+                    {
+                        "length_m": 200,
+                        "gradient": 11
+                    },
+                    {
+                        "length_m": 100,
+                        "gradient": 5
+                    }
+                ]
+            }
+        },
+        {
+            "time_seconds": 460,
+            "type": "system_message",
+            "message": "Arr SHIGHSM",
+            "duration_seconds": 20,
+            "alert": false
+        },
+        {
+            "time_seconds": 505,
+            "type": "system_message",
+            "message": "Dep SHIGHSM",
+            "duration_seconds": 20,
+            "alert": false
+        },
+        {
+            "time_seconds": 515,
             "type": "ntc_transition_announcement"
         },
         {
-            "time_seconds": 301,
+            "time_seconds": 525,
             "type": "ntc_transition_acknowledgement",
             "duration_seconds": 2.0,
             "flash_interval_seconds": 0.3
         },
         {
-            "time_seconds": 306,
+            "time_seconds": 529,
+            "type": "system_message",
+            "message": "Pass WHCHOTN",
+            "duration_seconds": 20,
+            "alert": false
+        },
+        {
+            "time_seconds": 535,
             "type": "ntc_entry"
         },
         {
-            "time_seconds": 307,
-            "type": "ntc_speed_change",
-            "target_speed_mph": 30.0
+            "time_seconds": 535,
+            "type": "aws",
+            "action": "activate"
         },
         {
-            "time_seconds": 308,
+            "time_seconds": 535,
+            "type": "ntc_speed_change",
+            "target_speed_mph": 0,
+            "acceleration_mps2": -0.5
+        },
+        {
+            "time_seconds": 542,
+            "type": "aws",
+            "action": "deactivate"
+        },
+        {
+            "time_seconds": 545,
             "type": "rbc_disconnect"
+        },
+        {
+            "time_seconds": 590,
+            "type": "ntc_speed_change",
+            "target_speed_mph": 80
+        },
+        {
+            "time_seconds": 598,
+            "type": "aws",
+            "action": "deactivate"
         }
     ]
 }
